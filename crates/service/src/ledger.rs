@@ -15,7 +15,7 @@ use uuid::Uuid;
 fn hash<T: Serialize>(value: &T) -> Result<[u8; 32], StoreError> {
     Ok(Sha256::digest(serde_json::to_vec(value).map_err(|_| StoreError::Invalid)?).into())
 }
-fn db_error(err: sqlx::Error) -> StoreError {
+pub(crate) fn db_error(err: sqlx::Error) -> StoreError {
     match err.as_database_error().and_then(|e| e.code()).as_deref() {
         Some("23503" | "23514" | "23502") => StoreError::Invalid,
         Some("23505") => StoreError::Conflict,
@@ -108,6 +108,64 @@ pub async fn create_account(
     tx.commit().await.map_err(db_error)?;
     Ok((value, !inserted))
 }
+async fn insert_lines(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: Uuid,
+    id: Uuid,
+    req: &PostJournal,
+) -> Result<(), StoreError> {
+    let accounts: Vec<Uuid> = req.lines.iter().map(|l| l.account_id).collect();
+    let sides: Vec<String> = req.lines.iter().map(|l| l.side.code().to_owned()).collect();
+    let amounts: Vec<i64> = req.lines.iter().map(|l| l.amount_minor.get()).collect();
+    sqlx::query("INSERT INTO kepler_payments.ledger_lines(tenant_id,journal_id,account_id,currency,side,amount_minor) SELECT $1,$2,u.account_id,$3,u.side,u.amount FROM unnest($4::uuid[],$5::text[],$6::bigint[]) AS u(account_id,side,amount)")
+        .bind(tenant).bind(id).bind(req.currency.code()).bind(accounts).bind(sides).bind(amounts).execute(&mut **tx).await.map_err(db_error)?;
+    Ok(())
+}
+/// Reserved paired FX journal, only callable within the transaction owned by FX.
+pub(crate) async fn post_fx_leg(
+    tx: &mut Transaction<'_, Postgres>,
+    p: Principal,
+    id: Uuid,
+    req: &PostJournal,
+    trace: crate::lifecycle::Trace,
+) -> Result<(), StoreError> {
+    if !p.role.can_post_fx()
+        || req.source_system != kepler_payments_domain::fx::JOURNAL_SOURCE
+        || !req.validate()
+    {
+        return Err(StoreError::Forbidden);
+    }
+    post_reserved(tx, p, id, req, trace, "fx").await
+}
+pub(crate) async fn post_settlement(
+    tx: &mut Transaction<'_, Postgres>,
+    p: Principal,
+    id: Uuid,
+    req: &PostJournal,
+    trace: crate::lifecycle::Trace,
+) -> Result<(), StoreError> {
+    if !(p.role.can_operate_settlement() || p.role.can_record_settlement())
+        || req.source_system != kepler_payments_domain::settlement::JOURNAL_SOURCE
+        || !req.validate()
+    {
+        return Err(StoreError::Forbidden);
+    }
+    post_reserved(tx, p, id, req, trace, "settlement").await
+}
+async fn post_reserved(
+    tx: &mut Transaction<'_, Postgres>,
+    p: Principal,
+    id: Uuid,
+    req: &PostJournal,
+    trace: crate::lifecycle::Trace,
+    namespace: &str,
+) -> Result<(), StoreError> {
+    let req = req.canonical();
+    let digest = hash(&req)?;
+    sqlx::query("INSERT INTO kepler_payments.ledger_journals(tenant_id,id,currency,source_system,source_event_id,reference_id,reversal_of,idempotency_key,request_hash,actor_id,correlation_id,request_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")
+        .bind(p.tenant_id).bind(id).bind(req.currency.code()).bind(&req.source_system).bind(&req.source_event_id).bind(req.reference_id).bind(req.reversal_of).bind(format!("{namespace}:{id}")).bind(digest.as_slice()).bind(p.actor_id).bind(trace.correlation_id).bind(trace.request_id).execute(&mut **tx).await.map_err(db_error)?;
+    insert_lines(tx, p.tenant_id, id, &req).await
+}
 pub async fn post(
     pool: &PgPool,
     p: Principal,
@@ -117,7 +175,10 @@ pub async fn post(
     request: Uuid,
 ) -> Result<(Journal, bool), StoreError> {
     writer(p, key)?;
-    if !req.validate() {
+    if !req.validate()
+        || req.source_system == kepler_payments_domain::fx::JOURNAL_SOURCE
+        || req.source_system == kepler_payments_domain::settlement::JOURNAL_SOURCE
+    {
         return Err(StoreError::Invalid);
     }
     let req = req.canonical();
@@ -125,15 +186,16 @@ pub async fn post(
     let tenant = p.tenant_id;
     let candidate = Uuid::new_v4();
     let mut tx = db::scoped(pool, p).await?;
+    if let Some(original) = req.reversal_of {
+        let paired:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM kepler_payments.fx_conversions WHERE tenant_id=$1 AND $2 IN(source_journal_id,target_journal_id)) OR EXISTS(SELECT 1 FROM kepler_payments.settlement_funding WHERE tenant_id=$1 AND journal_id=$2) OR EXISTS(SELECT 1 FROM kepler_payments.settlement_adjustments WHERE tenant_id=$1 AND journal_id=$2) OR EXISTS(SELECT 1 FROM kepler_payments.settlement_batch_events WHERE tenant_id=$1 AND journal_id=$2)").bind(tenant).bind(original).fetch_one(&mut *tx).await?;
+        if paired {
+            return Err(StoreError::StateConflict);
+        }
+    }
     let inserted=sqlx::query("INSERT INTO kepler_payments.ledger_journals(tenant_id,id,currency,source_system,source_event_id,reference_id,reversal_of,idempotency_key,request_hash,actor_id,correlation_id,request_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING")
         .bind(tenant).bind(candidate).bind(req.currency.code()).bind(&req.source_system).bind(&req.source_event_id).bind(req.reference_id).bind(req.reversal_of).bind(key).bind(digest.as_slice()).bind(p.actor_id).bind(correlation).bind(request).execute(&mut *tx).await.map_err(db_error)?.rows_affected()==1;
     let id = if inserted {
-        // Bulk insert with explicit tenant/currency FKs. No account balance is overwritten.
-        let accounts: Vec<Uuid> = req.lines.iter().map(|l| l.account_id).collect();
-        let sides: Vec<String> = req.lines.iter().map(|l| l.side.code().to_owned()).collect();
-        let amounts: Vec<i64> = req.lines.iter().map(|l| l.amount_minor.get()).collect();
-        sqlx::query("INSERT INTO kepler_payments.ledger_lines(tenant_id,journal_id,account_id,currency,side,amount_minor) SELECT $1,$2,u.account_id,$3,u.side,u.amount FROM unnest($4::uuid[],$5::text[],$6::bigint[]) AS u(account_id,side,amount)")
-            .bind(tenant).bind(candidate).bind(req.currency.code()).bind(accounts).bind(sides).bind(amounts).execute(&mut *tx).await.map_err(db_error)?;
+        insert_lines(&mut tx, tenant, candidate, &req).await?;
         candidate
     } else {
         let rows=sqlx::query_as::<_,(Uuid,Vec<u8>,String)>("SELECT id,request_hash,idempotency_key FROM kepler_payments.ledger_journals WHERE tenant_id=$1 AND (idempotency_key=$2 OR (source_system=$3 AND source_event_id=$4) OR reversal_of=$5)")

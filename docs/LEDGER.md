@@ -61,3 +61,7 @@ Run `infra/ledger-integrity.sql` as the restricted authorized audit operator wit
 ## Deferred scope
 
 Payment lifecycle/provider status verification, automatic posting rules and verified source-event ingestion (Blocks 03–06), reliable event delivery, currency conversion, settlements, refunds/disputes, bank reconciliation, compliance and production load/security verification are not implemented here. Ledger headers provide audit metadata; no ledger outbox publisher or automatic source validation exists yet. The server trusts authorized ledger writer to submit truthful business evidence. The SQL role is trusted application infrastructure, not a public tenant boundary; RLS uses a transaction-local tenant GUC set after API authentication. Restrict direct SQL access. Large-volume reporting and indexing must be load-tested. No external accounting certification is claimed.
+
+## Block 08 — paired FX accounting
+
+Each verified recorded conversion produces two balanced single-currency journals inside the same transaction, linked to an immutable quote and evidence reference. Reserved kepler.fx.v1 namespace and pair guards prohibit orphan or single-side corrections. Existing single-currency ledger and separate trial balances are unchanged; no cross-currency summing or bank cash guarantee. See [FX.md](FX.md).

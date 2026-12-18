@@ -657,3 +657,5 @@ pub mod outbox {
         pub outcome: CompletionOutcome,
     }
 }
+
+pub mod routing;

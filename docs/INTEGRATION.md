@@ -52,3 +52,21 @@ See [LIFECYCLE.md](LIFECYCLE.md). Use separate payment_operator/payment_reader c
 ## Block 04 update
 
 Block 04 introduces `Client::providers` for tenant-scoped read-only registry access. Update strict context-checking SDKs with the service. No existing backend repository or banking sandbox has been validated. See [PROTOCOL.md](PROTOCOL.md).
+
+## Block 07 — planning before provider execution
+
+Use the trusted backend payment_operator role to plan a queued authorization from validated country/method/risk requirements, then tokenize for the selected provider/account. The SDK exposes plan_route and routing_history; a null route means no eligible provider. Do not automatically switch or retry after the unique dispatch claim. No API changes were applied to the actual kepler-backend repository. See [ROUTING.md](ROUTING.md).
+
+## Block 08 — trusted quote and accounting APIs
+
+The backend may use fx_quoter to compute a quote from its own verified source amount and reference. Persist the quote ID and expiry; never treat an indicative quotation as a confirmed payment. Separate finance credentials use fx_poster to record independently verified actual external conversion evidence. The existing Payment Core money remains immutable. See [FX.md](FX.md).
+
+## Block 09 — settlement boundary
+
+Provision separate settlement_operator, settlement_approver, settlement_recorder and
+settlement_reader identities. Plan from authoritative quote before capture; allocate
+confirmed registered capture IDs in sequence. Consume settlement.changed.v1 as an
+invalidation/read signal, not evidence of money movement; update strict consumers
+before activation. Do not grant booking apps general ledger/payout-recording authority.
+See [SETTLEMENT.md](SETTLEMENT.md) for request shapes, chart of accounts, evidence and
+maker/checker flow. Actual backend/cloud are not modified.

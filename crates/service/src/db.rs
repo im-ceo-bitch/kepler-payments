@@ -60,7 +60,7 @@ pub async fn verify_runtime(pool: &PgPool) -> anyhow::Result<()> {
         .fetch_one(pool).await.map_err(|_| anyhow::anyhow!("cannot verify runtime database role"))?;
     let (count, unsafe_owner): (i64, bool) = sqlx::query_as("SELECT count(*), coalesce(bool_or(pg_has_role(current_user,c.relowner,'MEMBER')),true) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='kepler_payments' AND c.relkind='r'")
         .fetch_one(pool).await.map_err(|_| anyhow::anyhow!("cannot verify runtime schema"))?;
-    let rls_count: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='kepler_payments' AND c.relname IN ('payment_intents','idempotency_records','audit_events','outbox_events','ledger_accounts','ledger_journals','ledger_lines','payment_lifecycle_events','provider_routes','provider_intent_bindings','outbox_delivery','reconciliation_jobs','webhook_events') AND c.relrowsecurity")
+    let rls_count: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='kepler_payments' AND c.relname IN ('payment_intents','idempotency_records','audit_events','outbox_events','ledger_accounts','ledger_journals','ledger_lines','payment_lifecycle_events','provider_routes','provider_intent_bindings','outbox_delivery','reconciliation_jobs','webhook_events','routing_policies','routing_health','routing_decisions','routing_attempt_measurements','fx_rates','fx_quotes','fx_clearing_accounts','fx_conversions','fx_reversals','settlement_plans','settlement_components','settlement_funding','settlement_funding_lines','settlement_adjustments','settlement_releases','settlement_batches','settlement_batch_lines','settlement_batch_events') AND c.relrowsecurity")
         .fetch_one(pool).await.map_err(|_| anyhow::anyhow!("cannot verify row security"))?;
     // Fail closed if the account-isolation migration was not applied or its
     // unique index was removed/invalidated.
@@ -71,7 +71,19 @@ pub async fn verify_runtime(pool: &PgPool) -> anyhow::Result<()> {
     if reliability_guard != 4 {
         anyhow::bail!("missing or disabled reliability triggers");
     }
-    if !safe || count < 15 || unsafe_owner || rls_count != 13 || !stripe_guard {
+    let routing_guard: i64=sqlx::query_scalar("SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='kepler_payments' AND NOT t.tgisinternal AND t.tgenabled IN ('O','A') AND ((c.relname='provider_intent_bindings' AND t.tgname='binding_requires_routing') OR (c.relname IN ('routing_policies','routing_health','routing_decisions','routing_attempt_measurements') AND t.tgname='routing_no_mutation'))").fetch_one(pool).await.map_err(|_|anyhow::anyhow!("cannot verify routing guards"))?;
+    if routing_guard != 5 {
+        anyhow::bail!("missing or disabled routing triggers");
+    }
+    let fx_guard: i64=sqlx::query_scalar("SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='kepler_payments' AND NOT t.tgisinternal AND t.tgenabled IN ('O','A') AND ((c.relname IN ('fx_rates','fx_quotes','fx_clearing_accounts','fx_conversions','fx_reversals') AND t.tgname IN ('fx_no_mutation','fx_no_truncate')) OR (c.relname='fx_rates' AND t.tgname='fx_rate_guard') OR (c.relname='fx_quotes' AND t.tgname='fx_quote_guard') OR (c.relname='fx_clearing_accounts' AND t.tgname='fx_clearing_guard') OR (c.relname='fx_conversions' AND t.tgname IN ('fx_conversion_guard','fx_conversion_pair')) OR (c.relname='fx_reversals' AND t.tgname='fx_reversal_pair') OR (c.relname='ledger_journals' AND t.tgname='fx_journal_link'))").fetch_one(pool).await.map_err(|_|anyhow::anyhow!("cannot verify FX guards"))?;
+    if fx_guard != 17 {
+        anyhow::bail!("missing or disabled FX guards");
+    }
+    let settlement_guard:i64=sqlx::query_scalar("SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='kepler_payments' AND NOT t.tgisinternal AND t.tgenabled IN ('O','A') AND ((c.relname LIKE 'settlement_%' AND t.tgname IN ('settlement_no_mutation','settlement_no_truncate','settlement_header_guard','settlement_xid_stamp','settlement_child_guard','settlement_commit_guard','settlement_notify_commit')) OR (c.relname='ledger_journals' AND t.tgname='settlement_ledger_guard'))").fetch_one(pool).await.map_err(|_|anyhow::anyhow!("cannot verify settlement guards"))?;
+    if settlement_guard != 42 {
+        anyhow::bail!("missing or disabled settlement guards");
+    }
+    if !safe || count < 33 || unsafe_owner || rls_count != 31 || !stripe_guard {
         anyhow::bail!("unsafe runtime role or missing financial/reliability migrations");
     }
     Ok(())

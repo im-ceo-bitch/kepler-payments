@@ -1,6 +1,6 @@
-# Verification report — cumulative Blocks 01–05
+# Verification report — cumulative Blocks 01–08
 
-The sections below Blocks 01–04 are historical and describe the environment at those deliveries. See the final Block 05 section for the current runtime verification. No production release is claimed.
+The sections below Blocks 01–04 are historical and describe the environment at those deliveries. See the final Block 08 section for the current runtime verification. No production release is claimed.
 
 ## Actually executed in authoring environment
 - Parsed all 5 TOML manifests/configurations successfully.
@@ -170,3 +170,155 @@ it was fixed and the final full suite and clippy passed. No security checks were
 See RELIABILITY.md for boundaries: one logical backend subscriber, at-least-once transport,
 receiver-side durable deduplication required, sandbox-only provider listener, no real external
 test or production deployment. Block 07 has not started.
+
+## Block 07 — executed smart routing verification (current)
+
+Base archive: Block 06, SHA-256
+`b0843794bfa0981bb2d7bb43679ecd8fc9ba08808c61dcda3cfebc302a9f574c`.
+Original migrations 0001–0006, Cargo.lock, CI workflows, toolchain, Dockerfile and Compose
+files remain byte-identical. Existing OpenAPI path objects remain unchanged.
+The cumulative archive is rootless and follows the payments-stage-*.zip import convention.
+
+| Check | Actual result |
+|---|---|
+| Rust 1.94 / SQLx 0.9.1 locked workspace | Passed |
+| cargo fmt --all -- --check | Passed |
+| cargo clippy --workspace --all-targets --all-features --locked -- -D warnings | Passed |
+| Fresh isolated PostgreSQL 16.13 database | All 7 migrations and runtime grants applied |
+| Upgrade prior disposable Block 06 database | Migration 0007 and runtime grants applied; six existing bindings grandfathered, five new decision-bound bindings during test run |
+| Full tests on migrated Block 06 DB | 49 passed, 0 failed, 1 ignored (explicit external Stripe test) |
+| Final full tests on fresh-install Block 07 DB | 49 passed, 0 failed, 1 ignored (explicit external Stripe test) |
+| Ledger, lifecycle, provider, reliability and routing SQL audits on both databases | All invariant queries returned zero violations |
+| OpenAPI v1 | Parsed: 19 paths, 21 unique operations, 33 schemas checked, 245 resolved references; old path objects identical |
+| Default release bins | Passed |
+| Feature-gated Stripe sandbox release bin | Passed |
+| Dependency audit (cached RustSec advisory DB, no network refresh) | cargo-audit 0.23.0: 268 dependencies, 1659 advisories, no known vulnerability findings in cached database, one unsuppressed Chrono 0.4.46 unmaintained warning RUSTSEC-2026-0543, no fixed upgrade at audit time |
+| External banking sandbox, live provider execution, automated health probes, production load/restore, actual Cloudflare/backend integration, Docker build | Not performed in this block |
+
+The extended adapter integration test exercises two contracted routes, missing policy,
+deterministic selection, explicit pre-claim fallback, no-candidate history, same-key replay,
+modified-key-body conflict, immutable context, wrong role and tenant isolation, superseded
+decision rejection, mismatched route-token rejection, provider health change at claim time,
+12 competing dispatches (one execute and one measurement), and attempted routing after unknown
+outcome (rejected). Original webhook deduplication and read-only recovery tests remain active.
+A second integration test dispatches three actual timeout-returning test adapters on separate
+test intents, records measurements, opens the rolling fault gate, blocks a fourth dispatch,
+and checks that a policy revision invalidates an old plan. Pure tests cover conservative fee
+rounding, overflow, deterministic ties, health freshness, risk/amount/capability gates,
+unknown success prior and token scoping. Synthetic fixtures are confined to tests; no real
+funds or bank credentials were used.
+
+During development a quoted SQL string in migration 0007 and a test compile error were
+caught and corrected; final migration, both test runs and lint all passed. The previous
+migration files and mandatory safety checks were not altered. Until live credentials,
+contract terms, operational health feed, security and production checks are provided this
+remains a sandbox software delivery, not an activated payment provider or production release.
+Block 08 is not started.
+
+## Block 08 — executed multi-currency verification (historical)
+
+Base: verified Block 07 archive SHA-256
+`8604c95523db1a8965fc818d41ddbfbf32b05382fa8cf6565c9b6a2ae760e5ee`.
+Original migrations 0001–0007, Cargo.lock, workflows, Rust toolchain and deployment
+configurations are byte-identical. Existing OpenAPI path objects are unchanged;
+context roles/capabilities and the unified error enum are extended.
+
+| Check | Actual result |
+|---|---|
+| Rust 1.94 / SQLx 0.9.1 locked workspace | Passed |
+| cargo fmt --all -- --check | Passed |
+| cargo clippy --workspace --all-targets --all-features --locked -- -D warnings | Passed |
+| Fresh isolated PostgreSQL 16.13 | Eight migrations and runtime grants applied |
+| Upgrade from prior disposable Block 07 DB with financial/test history | Migration 0008 and grants applied; pre-existing migrations and records retained |
+| Final full suite on fresh-install Block 08 DB | 54 passed, 0 failed, 1 ignored |
+| Final full suite on upgraded Block 07 DB | 54 passed, 0 failed, 1 ignored |
+| Ledger, lifecycle, providers, reliability, routing and FX SQL audits on both databases | All violation queries returned zero rows |
+| OpenAPI | 26 paths, 29 unique operations, 44 checked schemas, 357 resolved references; previous path objects identical |
+| cargo build --workspace --release --locked --bins | Passed |
+| Feature-gated Stripe sandbox release binary | Passed |
+| Dependency audit, cached RustSec DB without network refresh | 268 dependencies, 1659 advisories, no vulnerability findings in cached data; one unsuppressed unmaintained warning Chrono 0.4.46 / RUSTSEC-2026-0543; no fixed upgrade available in cached advisory |
+| Actual bank/market data feed, external FX evidence verification, live FX, cloud deployment, Docker build, production restore/load | Not executed |
+
+Coverage includes exact USD/JPY/KWD unit scale, three rounding rules, half-even ties,
+zero output, invalid rational rates, i64 boundary and overflow, property-based conservation
+of rational rounding residual. The FX publication/quote integration test covers a
+missing or inverse pair, source-reference replay/conflict, stale/future/expired
+observations, revision replacement and preservation of prior quotes, a stale latest
+rate blocking both current lookup and new quote even with an older unexpired rate,
+12 concurrent identical quote requests creating one result, tenant and role fences,
+injected rate rejection, immutable records, and direct SQL rejection of a tampered
+rounded amount. A second test covers clearing account registration, incorrect amounts
+and currency/account rejection, stale/future occurrence rejection, late recording of
+evidence that occurred inside the quote window, 12 concurrent identical conversion
+requests creating one conversion and two journals, duplicate quote and external event
+fences, exact balances in both currencies, rejection of a generic single-leg
+reversal, 12 concurrent correction requests creating one correction with two exact
+inverse journals, immutable FX history, and zeroed book balances after compensation.
+A balanced reserved journal without a linked FX record cannot commit. An intentionally
+incomplete conversion that already inserted the first balanced journal cannot commit
+either; the parent and first journal are rolled back. All evidence and rates in
+automated tests are synthetic fixtures, not real provider or banking information.
+
+The initial implementation was migrated and integration-tested in an isolated database.
+Additional publication/order and journal-audit guards were added before delivery;
+a new fresh database was then migrated from zero and the existing Block 07 disposable
+database upgraded. Both final full test suites were repeated with the explicit
+half-post failure test and passed. No validation was bypassed. No database in the
+actual iumrah infrastructure was touched. No external Stripe credentials were provided:
+the same opt-in network test is explicitly ignored, not counted as passed.
+Block 09 was started in the next delivery.
+
+## Block 09 — executed partner settlement verification (current)
+
+Base: verified Block 08 archive SHA-256
+1d9d800cb764af4bc023052c05aef1f53d5acfc738955cc376cad120cae07ed3.
+No prior migration, Cargo.lock or deployment configuration changed. The CI workflow
+only limits concurrent test cases to four to fit PostgreSQL default connection
+capacity; admin test pools are bounded to two connections. All tests and each
+test's internal concurrent workers are preserved.
+
+| Check | Actual result |
+|---|---|
+| Rust 1.94 / SQLx 0.9.1 locked workspace | Passed |
+| cargo fmt --all -- --check | Passed |
+| cargo clippy --workspace --all-targets --all-features --locked -- -D warnings | Passed |
+| cargo build --workspace --release --locked --bins | Passed (1m 34s) |
+| Explicit feature-gated Stripe sandbox release binary build | Passed (1m 20s) |
+| Fresh isolated PostgreSQL 16.13 | All 9 migrations and explicit runtime grants applied |
+| Upgrade from prior disposable schema version 8 with test financial history | Migration 0009 and grants applied |
+| Complete final suite on fresh Block 09 database | 60 passed, 0 failed, 1 ignored |
+| Complete final suite on upgraded Block 08 database | 60 passed, 0 failed, 1 ignored |
+| Ledger, lifecycle, provider, reliability, routing, FX and settlement independent SQL checks on both DBs | All invariant violation queries returned zero rows |
+| OpenAPI | 37 paths, 42 unique operations, 67 schemas, 554 resolved references; all preexisting path objects unchanged; 28 actual persisted settlement documents and outbox payloads matched schemas |
+| Cached RustSec dependency audit, no network refresh | 268 dependencies, 1659 advisories; no vulnerability findings in cached DB; one unsuppressed Chrono 0.4.46 unmaintained warning RUSTSEC-2026-0543 |
+| External banking sandbox, production payout, actual Cloudflare/backend integration, Docker/GitHub remote CI, production restore/load | Not executed |
+
+Coverage: fixed and percentage splits, exact residual, i64 boundary and allocation
+property, full funding from two partial captures, no allocation from authorization
+or out-of-order capture, same-key replay under 12 concurrent workers, different-key
+capture dedupe, adjustment posting and encumbered amount limit, role and tenant
+isolation, release/hold and independently approved batch, eight competing batch
+reservations with one winner, unknown retaining reservation, wrong external amount
+rejection, eight duplicate confirmation requests with one journal, explicit cancel
+of unexecuted batch, batch listing and record retrieval, reserved journal namespace
+and generic reversal rejection, direct SQL commit rejection/rollback of balanced
+orphan journal, append-only records, notification counts and unscoped RLS reads.
+A maximum i64 amount plan validated in both Rust and PostgreSQL, using SQL's exact
+integer quotient (div) for percentage floors. Tests use synthetic test-only provider
+observations; no actual money or bank keys.
+
+The first development migration caught an ambiguous PL/pgSQL alias during batch
+approval and was corrected. Further review identified a potential boundary rounding
+issue with NUMERIC division; corrected to div and added both unit and integration
+boundary tests. A subsequent unbounded parallel test run exhausted the disposable
+PostgreSQL default connection slots (PoolTimedOut/503). Bounded test-case concurrency
+and admin pool size without removing tests or internal concurrency. The final suite
+was repeated from a fresh database and from a database with verified schema 8 (both
+passed), with all integrity checks. The previous migration and existing data were
+preserved for the upgrade test. No iumrah production database was accessed.
+
+The opt-in external Stripe sandbox test remains ignored: credentials and network
+access to the test account are not provided. Settlement confirmation records a
+trusted independently verified external evidence reference; no executor or external
+proof verification is linked. No claim of license/certification or production readiness.
+Block 10 not started.

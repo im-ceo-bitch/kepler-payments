@@ -7,7 +7,8 @@ use crate::{
 };
 use kepler_payments_domain::lifecycle::{OperationKind, Snapshot};
 use kepler_payments_protocol::{
-    self as protocol, Environment, InstrumentRef, Method, Normalized, PaymentAdapter, Request,
+    self as protocol, routing::RoutedInstrument, Environment, Method, Normalized, PaymentAdapter,
+    Request,
 };
 use sqlx::PgPool;
 use std::time::Duration;
@@ -30,6 +31,8 @@ pub struct Execution {
     pub intent: Uuid,
     pub operation: Uuid,
     pub method: Method,
+    /// Required only for initial authorization; never reused for a bound follow-up.
+    pub routing_decision_id: Option<Uuid>,
     pub trace: Trace,
 }
 /// No retries, no fallback, no provider invocation unless commit of the unique claim succeeds.
@@ -38,7 +41,7 @@ pub async fn dispatch(
     pool: &PgPool,
     adapter: &dyn PaymentAdapter,
     job: Execution,
-    instrument: Option<InstrumentRef>,
+    instrument: Option<RoutedInstrument>,
 ) -> Result<Snapshot, StoreError> {
     environment(adapter)?;
     if !job.principal.role.can_execute_payment()
@@ -47,6 +50,10 @@ pub async fn dispatch(
         return Err(StoreError::Forbidden);
     }
     let before = lifecycle::get(pool, job.principal, job.intent).await?;
+    let instrument = instrument
+        .map(|token| token.into_inner(adapter.route().id, job.routing_decision_id))
+        .transpose()
+        .map_err(|_| StoreError::Invalid)?;
     let request = Request::from_snapshot(
         adapter.route(),
         &before,
@@ -60,16 +67,7 @@ pub async fn dispatch(
     {
         return Err(StoreError::Invalid);
     }
-    let claimed = lifecycle::claim_registered(
-        pool,
-        job.principal,
-        job.intent,
-        job.operation,
-        adapter.route(),
-        job.method,
-        job.trace,
-    )
-    .await?;
+    let claimed = lifecycle::claim_registered(pool, job, adapter.route()).await?;
     // Compare the claimed operation to the preflight request, before allowing network I/O.
     if claimed.last_operation.as_ref().is_none_or(|op| {
         op.id != request.identity.operation_id
@@ -78,8 +76,30 @@ pub async fn dispatch(
     }) {
         return Err(StoreError::StateConflict);
     }
+    let started = std::time::Instant::now();
     let result = tokio::time::timeout(DEADLINE, adapter.execute(&request)).await;
-    apply(pool, job, &request, result.ok().and_then(Result::ok)).await
+    let elapsed = started.elapsed().as_millis().min(120000) as i64;
+    let obs = result.ok().and_then(Result::ok);
+    let fault = obs.as_ref().is_none_or(|o| {
+        protocol::normalize(&request.identity, o).is_err()
+            || o.status == protocol::ProviderStatus::Unknown
+    });
+    let outcome = apply(pool, job, &request, obs).await;
+    // Operational measurements cannot change financial lifecycle or authorize retries.
+    if crate::routing::measure(
+        pool,
+        job.principal,
+        adapter.route(),
+        job.operation,
+        elapsed,
+        fault,
+    )
+    .await
+    .is_err()
+    {
+        tracing::warn!(operation_id=%job.operation,"routing measurement not recorded");
+    }
+    outcome
 }
 /// Reconciliation never invokes execute; an uncertain operation is looked up on the original route.
 pub async fn reconcile(

@@ -281,6 +281,7 @@ pub async fn recover_one(
                 intent: job.intent_id,
                 operation: job.operation_id,
                 method,
+                routing_decision_id: None,
                 trace: Trace {
                     correlation_id: job.operation_id,
                     request_id: Uuid::new_v4(),

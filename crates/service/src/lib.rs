@@ -13,3 +13,12 @@ mod providers_http;
 
 pub mod reliability;
 mod reliability_http;
+
+pub mod routing;
+mod routing_http;
+
+pub mod fx;
+mod fx_http;
+pub mod settlement;
+
+mod settlement_http;

@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: Kepler Payments Foundation, Ledger, Lifecycle, Providers & Reliability API
+  title: Kepler Payments Foundation, Ledger, Lifecycle, Providers, Reliability, Routing, FX & Settlement API
   version: 0.1.0
   description: Private v1 API. Immutable draft descriptors, append-only accounting journals, durable payment lifecycle
     commands. No actual movement of money. Cloudflare Access service authentication at ingress and independent serviceBearer
@@ -769,6 +769,1271 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+  /v1/payment-intents/{id}/routing/plan:
+    post:
+      operationId: planPaymentRoute
+      description: Payment operator only. Selects initial authorization route from immutable amount, country, method,
+        capabilities, policy, fresh health and historical observations. No candidate is a durable decision with selected_route_id
+        null. A newer plan invalidates the older one. No dispatch or financial movement.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoutingPlanRequest'
+      responses:
+        '201':
+          description: New audited decision
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoutingDecision'
+        '200':
+          description: Idempotent replay of original decision
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoutingDecision'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/payment-intents/{id}/routing/decisions:
+    get:
+      operationId: listRoutingDecisions
+      description: Requires payment_reader, operator or executor. Append-only tenant-scoped audit by exclusive revision
+        cursor.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: after
+        in: query
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 5
+          default: 1
+      responses:
+        '200':
+          description: Decision history
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 5
+                items:
+                  $ref: '#/components/schemas/RoutingDecision'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/fx/rates:
+    get:
+      operationId: getCurrentFxRate
+      description: Requires fx_reader, fx_quoter or fx_poster. Latest active explicit directional pair; no automatic
+        inversion, triangulation or expired fallback.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: source_currency
+        in: query
+        required: true
+        schema:
+          type: string
+          enum:
+          - USD
+          - UZS
+          - SAR
+          - EUR
+          - GBP
+          - AED
+          - KZT
+          - TRY
+          - IDR
+          - MYR
+          - BDT
+          - JPY
+          - KWD
+      - name: target_currency
+        in: query
+        required: true
+        schema:
+          type: string
+          enum:
+          - USD
+          - UZS
+          - SAR
+          - EUR
+          - GBP
+          - AED
+          - KZT
+          - TRY
+          - IDR
+          - MYR
+          - BDT
+          - JPY
+          - KWD
+      responses:
+        '200':
+          description: Resource
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FxRateSnapshot'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/fx/rates/{id}:
+    get:
+      operationId: getFxRateRevision
+      description: Requires fx_reader, fx_quoter or fx_poster. Historical immutable publication; may be expired.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Resource
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FxRateSnapshot'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/fx/quotes:
+    post:
+      operationId: createFxQuote
+      description: Requires fx_quoter. Creates an internal, non-executable indicative quote from the active directional
+        publication. No bank FX order or balance reservation.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FxQuoteRequest'
+      responses:
+        '201':
+          description: New immutable resource
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FxQuote'
+        '200':
+          description: Original idempotent result
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FxQuote'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+  /v1/fx/quotes/{id}:
+    get:
+      operationId: getFxQuote
+      description: Requires fx_reader, fx_quoter or fx_poster. Immutable quotation, including rate and rounding remainder;
+        expiry is authoritative.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Resource
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FxQuote'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/fx/conversions:
+    post:
+      operationId: recordFxConversion
+      description: 'Requires fx_poster. Trusted finance recording only: independently verified evidence, matching
+        actual amounts, one quote and two atomic balanced journals. No actual movement of money.'
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FxRecordRequest'
+      responses:
+        '201':
+          description: New immutable resource
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FxConversion'
+        '200':
+          description: Original idempotent result
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FxConversion'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+  /v1/fx/conversions/{id}:
+    get:
+      operationId: getFxConversion
+      description: Requires fx_reader, fx_quoter or fx_poster. Internal paired accounting record, not bank confirmation.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Resource
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FxConversion'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/fx/conversions/{id}/reversal:
+    get:
+      operationId: getFxReversal
+      description: Requires fx_reader, fx_quoter or fx_poster. Immutable paired book correction. 404 if no correction
+        exists.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Resource
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FxReversal'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: reverseFxConversion
+      description: Requires fx_poster. Exact two-journal compensation, once per conversion; no new FX rate or bank
+        reversal.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FxReverseRequest'
+      responses:
+        '201':
+          description: New immutable resource
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FxReversal'
+        '200':
+          description: Original idempotent result
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FxReversal'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+  /v1/payment-intents/{id}/settlement-plan:
+    post:
+      operationId: createSettlementPlan
+      description: Requires settlement_operator. Immutable split; before capture. Single intent currency; no money
+        movement.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettlementPlanRequest'
+      responses:
+        '201':
+          description: New immutable record committed
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettlementPlan'
+        '200':
+          description: Replay of the original immutable result
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettlementPlan'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+    get:
+      operationId: getSettlementPlanForIntent
+      description: Requires any settlement role. Tenant scoped.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: Resource
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettlementPlanView'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/settlement/plans/{id}:
+    get:
+      operationId: getSettlementPlan
+      description: Requires any settlement role. Tenant scoped.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: Resource
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettlementPlanView'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/settlement/plans/{id}/funding:
+    post:
+      operationId: allocateSettlementCapture
+      description: Requires settlement_operator. Allocates a registered provider-confirmed capture once, in event
+        order, with atomic journal. No bank cash assertion.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettlementFundingRequest'
+      responses:
+        '201':
+          description: New immutable record committed
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettlementFunding'
+        '200':
+          description: Replay of the original immutable result
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettlementFunding'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+  /v1/settlement/plans/{id}/adjustments:
+    post:
+      operationId: adjustSettlementObligation
+      description: Requires settlement_operator. Reclassifies unallocated budget or unpaid and unreserved accrued
+        liability; not a refund.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettlementAdjustmentRequest'
+      responses:
+        '201':
+          description: New immutable record committed
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettlementAdjustment'
+        '200':
+          description: Replay of the original immutable result
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettlementAdjustment'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+  /v1/settlement/plans/{id}/releases:
+    post:
+      operationId: setSettlementEligibility
+      description: Requires settlement_approver. Explicit release or hold; doesn't cancel an existing approved or
+        unknown batch.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettlementReleaseRequest'
+      responses:
+        '201':
+          description: New immutable record committed
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettlementRelease'
+        '200':
+          description: Replay of the original immutable result
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettlementRelease'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+  /v1/settlement/funding/{id}:
+    get:
+      operationId: getSettlementFunding
+      description: Requires any settlement role. Tenant scoped.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: Resource
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettlementFunding'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/settlement/adjustments/{id}:
+    get:
+      operationId: getSettlementAdjustment
+      description: Requires any settlement role. Tenant scoped.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: Resource
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettlementAdjustment'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/settlement/releases/{id}:
+    get:
+      operationId: getSettlementRelease
+      description: Requires any settlement role. Tenant scoped.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: Resource
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettlementRelease'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/settlement/batches:
+    post:
+      operationId: prepareSettlementBatch
+      description: Requires settlement_operator. Reserves released, due amounts for one partner and currency; no transfer
+        is submitted.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettlementBatchRequest'
+      responses:
+        '201':
+          description: New immutable record committed
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettlementBatch'
+        '200':
+          description: Replay of the original immutable result
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettlementBatch'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+    get:
+      operationId: listSettlementBatches
+      description: Requires any settlement role. Tenant scoped. UUID ascending pagination, use last ID for after.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: partner_id
+        in: query
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      - name: currency
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/Money/properties/currency'
+      - name: after
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 25
+          default: 5
+      responses:
+        '200':
+          description: Resource
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SettlementBatchView'
+                minItems: 0
+                maxItems: 25
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/settlement/batches/{id}:
+    get:
+      operationId: getSettlementBatch
+      description: Requires any settlement role. Tenant scoped.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: Resource
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettlementBatchView'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/settlement/batches/{id}/commands:
+    post:
+      operationId: commandSettlementBatch
+      description: Approver approves or cancels independently verified unexecuted batch; recorder marks unknown or
+        confirms independently verified exact payment evidence. Unknown remains reserved. No transfer execution.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettlementBatchCommand'
+      responses:
+        '201':
+          description: New immutable record committed
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettlementBatchEvent'
+        '200':
+          description: Replay of the original immutable result
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SettlementBatchEvent'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     serviceBearer:
@@ -933,6 +2198,13 @@ components:
           - payment_operator
           - payment_executor
           - event_consumer
+          - fx_reader
+          - fx_quoter
+          - fx_poster
+          - settlement_reader
+          - settlement_operator
+          - settlement_approver
+          - settlement_recorder
         api_version:
           type: string
           const: v1
@@ -950,6 +2222,21 @@ components:
             - payment_lifecycle.read
             - payment_lifecycle.command
             - providers.read
+            - routing.read
+            - routing.plan
+            - fx.read
+            - fx.quote
+            - fx.record
+            - fx.reverse
+            - settlement.read
+            - settlement.plan
+            - settlement.allocate
+            - settlement.adjust
+            - settlement.prepare
+            - settlement.release
+            - settlement.approve
+            - settlement.cancel
+            - settlement.record
             - outbox.consume
         money_movement_enabled:
           type: boolean
@@ -984,6 +2271,8 @@ components:
               - idempotency_conflict
               - temporarily_unavailable
               - payment_state_conflict
+              - fx_state_conflict
+              - settlement_state_conflict
             message:
               type: string
         correlation_id:
@@ -1584,7 +2873,7 @@ components:
           format: uuid
         event_type:
           type: string
-          enum: [payment_intent.draft_created.v1, payment.lifecycle.changed.v1]
+          enum: [payment_intent.draft_created.v1, payment.lifecycle.changed.v1, settlement.changed.v1]
         resource_id:
           type: string
           format: uuid
@@ -1592,6 +2881,7 @@ components:
           oneOf:
           - $ref: '#/components/schemas/OutboxDraftPayload'
           - $ref: '#/components/schemas/OutboxLifecyclePayload'
+          - $ref: '#/components/schemas/OutboxSettlementPayload'
         created_at:
           type: string
           format: date-time
@@ -1606,3 +2896,1220 @@ components:
             const: payment.lifecycle.changed.v1
           payload:
             $ref: '#/components/schemas/OutboxLifecyclePayload'
+      - properties:
+          event_type:
+            const: settlement.changed.v1
+          payload:
+            $ref: '#/components/schemas/OutboxSettlementPayload'
+    RoutingPlanRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - country
+      - method
+      - require_partial_capture
+      - max_risk_bps
+      properties:
+        country:
+          type: string
+          pattern: ^[A-Z]{2}$
+        method:
+          type: string
+          enum:
+          - card
+          - uzcard
+          - humo
+          - apple_pay
+          - google_pay
+          - bank_transfer
+        require_partial_capture:
+          type: boolean
+        max_risk_bps:
+          type: integer
+          minimum: 0
+          maximum: 10000
+        exclude_routes:
+          type: array
+          maxItems: 16
+          uniqueItems: true
+          items:
+            type: string
+            format: uuid
+          default: []
+    RoutingPolicy:
+      type: object
+      additionalProperties: false
+      required:
+      - country
+      - method
+      - currency
+      - enabled
+      - minimum
+      - maximum
+      - fixed_fee_minor
+      - fee_bps
+      - risk_bps
+      - priority
+      - contract_ref
+      properties:
+        country:
+          type: string
+          pattern: ^[A-Z]{2}$
+        method:
+          type: string
+          enum:
+          - card
+          - uzcard
+          - humo
+          - apple_pay
+          - google_pay
+          - bank_transfer
+        currency:
+          type: string
+          enum:
+          - USD
+          - UZS
+          - SAR
+          - EUR
+          - GBP
+          - AED
+          - KZT
+          - TRY
+          - IDR
+          - MYR
+          - BDT
+          - JPY
+          - KWD
+        enabled:
+          type: boolean
+        minimum:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: Canonical minor units, i64 range enforced by server.
+        maximum:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: Canonical minor units, i64 range enforced by server.
+        fixed_fee_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: Canonical minor units, i64 range enforced by server.
+        fee_bps:
+          type: integer
+          minimum: 0
+          maximum: 10000
+        risk_bps:
+          type: integer
+          minimum: 0
+          maximum: 10000
+        priority:
+          type: integer
+          minimum: 0
+          maximum: 1000
+        contract_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+    RoutingHealth:
+      type: object
+      additionalProperties: false
+      required:
+      - availability
+      - latency_ms
+      - ttl_seconds
+      - source_ref
+      properties:
+        availability:
+          type: string
+          enum:
+          - available
+          - degraded
+          - unavailable
+        latency_ms:
+          type: integer
+          minimum: 0
+          maximum: 120000
+        ttl_seconds:
+          type: integer
+          minimum: 30
+          maximum: 900
+        source_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+    RoutingPolicyVersion:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - revision
+      - policy
+      properties:
+        id:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          minimum: 1
+        policy:
+          $ref: '#/components/schemas/RoutingPolicy'
+    RoutingHealthVersion:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - revision
+      - observed_at
+      - expires_at
+      - health
+      properties:
+        id:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          minimum: 1
+        observed_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        health:
+          $ref: '#/components/schemas/RoutingHealth'
+    RoutingStatistics:
+      type: object
+      additionalProperties: false
+      required:
+      - authorizations
+      - confirmed
+      - mean_latency_ms
+      - circuit_open
+      properties:
+        authorizations:
+          type: integer
+          minimum: 0
+          maximum: 1000
+        confirmed:
+          type: integer
+          minimum: 0
+          maximum: 1000
+        mean_latency_ms:
+          anyOf:
+          - type: integer
+            minimum: 0
+            maximum: 120000
+          - type: 'null'
+        circuit_open:
+          type: boolean
+    RoutingCandidate:
+      type: object
+      additionalProperties: false
+      required:
+      - route_id
+      - policy
+      - health
+      - statistics
+      - rejection
+      - estimated_fee_minor
+      - smoothed_success_bps
+      - score
+      properties:
+        route_id:
+          type: string
+          format: uuid
+        policy:
+          anyOf:
+          - $ref: '#/components/schemas/RoutingPolicyVersion'
+          - type: 'null'
+        health:
+          anyOf:
+          - $ref: '#/components/schemas/RoutingHealthVersion'
+          - type: 'null'
+        statistics:
+          $ref: '#/components/schemas/RoutingStatistics'
+        rejection:
+          anyOf:
+          - type: string
+            enum:
+            - excluded
+            - disabled
+            - environment_mismatch
+            - capability_missing
+            - policy_missing
+            - policy_disabled
+            - amount_limit
+            - risk_limit
+            - fee_exceeds_amount
+            - health_missing
+            - health_expired
+            - unavailable
+            - circuit_open
+          - type: 'null'
+        estimated_fee_minor:
+          anyOf:
+          - type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: Canonical minor units, i64 range enforced by server.
+          - type: 'null'
+        smoothed_success_bps:
+          anyOf:
+          - type: integer
+            minimum: 0
+            maximum: 10000
+          - type: 'null'
+        score:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+    RoutingDecision:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - intent_id
+      - operation_id
+      - revision
+      - request
+      - money
+      - environment
+      - created_at
+      - selected_route_id
+      - candidates
+      properties:
+        id:
+          type: string
+          format: uuid
+        intent_id:
+          type: string
+          format: uuid
+        operation_id:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          minimum: 1
+        request:
+          $ref: '#/components/schemas/RoutingPlanRequest'
+        money:
+          $ref: '#/components/schemas/Money'
+        environment:
+          type: string
+          enum:
+          - sandbox
+          - live
+        created_at:
+          type: string
+          format: date-time
+        selected_route_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+        candidates:
+          type: array
+          maxItems: 128
+          items:
+            $ref: '#/components/schemas/RoutingCandidate'
+    FxRateValue:
+      type: object
+      additionalProperties: false
+      required:
+      - numerator
+      - denominator
+      properties:
+        numerator:
+          type: string
+          pattern: ^[1-9][0-9]{0,12}$
+          description: Reduced positive integer, maximum 1000000000000; server enforces numeric bound.
+        denominator:
+          type: string
+          pattern: ^[1-9][0-9]{0,12}$
+          description: Reduced positive integer, maximum 1000000000000; server enforces numeric bound.
+    FxRatePublication:
+      type: object
+      additionalProperties: false
+      required:
+      - source_currency
+      - target_currency
+      - rate
+      - observed_at
+      - ttl_seconds
+      - source_system
+      - source_ref
+      properties:
+        source_currency:
+          type: string
+          enum:
+          - USD
+          - UZS
+          - SAR
+          - EUR
+          - GBP
+          - AED
+          - KZT
+          - TRY
+          - IDR
+          - MYR
+          - BDT
+          - JPY
+          - KWD
+        target_currency:
+          type: string
+          enum:
+          - USD
+          - UZS
+          - SAR
+          - EUR
+          - GBP
+          - AED
+          - KZT
+          - TRY
+          - IDR
+          - MYR
+          - BDT
+          - JPY
+          - KWD
+        rate:
+          $ref: '#/components/schemas/FxRateValue'
+        observed_at:
+          type: string
+          format: date-time
+        ttl_seconds:
+          type: integer
+          minimum: 30
+          maximum: 86400
+        source_system:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,64}$
+        source_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+    FxRateSnapshot:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - revision
+      - terms
+      - published_at
+      - expires_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          minimum: 1
+        terms:
+          $ref: '#/components/schemas/FxRatePublication'
+        published_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+    FxResidual:
+      type: object
+      additionalProperties: false
+      required:
+      - numerator
+      - denominator
+      properties:
+        numerator:
+          type: string
+          pattern: ^-?(0|[1-9][0-9]{0,15})$
+          description: Exact target minor units minus rounded target minor units, signed rational numerator.
+        denominator:
+          type: string
+          pattern: ^[1-9][0-9]{0,15}$
+    FxCalculated:
+      type: object
+      additionalProperties: false
+      required:
+      - target
+      - residual
+      properties:
+        target:
+          $ref: '#/components/schemas/Money'
+        residual:
+          $ref: '#/components/schemas/FxResidual'
+    FxQuoteRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - source
+      - target_currency
+      - rounding
+      - ttl_seconds
+      - reference_id
+      properties:
+        source:
+          $ref: '#/components/schemas/Money'
+        target_currency:
+          type: string
+          enum:
+          - USD
+          - UZS
+          - SAR
+          - EUR
+          - GBP
+          - AED
+          - KZT
+          - TRY
+          - IDR
+          - MYR
+          - BDT
+          - JPY
+          - KWD
+        rounding:
+          type: string
+          enum:
+          - half_even
+          - down
+          - up
+        ttl_seconds:
+          type: integer
+          minimum: 1
+          maximum: 300
+        reference_id:
+          type: string
+          format: uuid
+    FxQuote:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - request
+      - rate
+      - calculation
+      - expires_at
+      - audit
+      properties:
+        id:
+          type: string
+          format: uuid
+        request:
+          $ref: '#/components/schemas/FxQuoteRequest'
+        rate:
+          $ref: '#/components/schemas/FxRateSnapshot'
+        calculation:
+          $ref: '#/components/schemas/FxCalculated'
+        expires_at:
+          type: string
+          format: date-time
+        audit:
+          $ref: '#/components/schemas/LedgerAuditStamp'
+    FxRecordRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - quote_id
+      - source_account_id
+      - target_account_id
+      - actual_source
+      - actual_target
+      - evidence_source
+      - evidence_ref
+      - occurred_at
+      properties:
+        quote_id:
+          type: string
+          format: uuid
+        source_account_id:
+          type: string
+          format: uuid
+        target_account_id:
+          type: string
+          format: uuid
+        actual_source:
+          $ref: '#/components/schemas/Money'
+        actual_target:
+          $ref: '#/components/schemas/Money'
+        evidence_source:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,64}$
+        evidence_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+        occurred_at:
+          type: string
+          format: date-time
+          description: Verified external occurrence time at microsecond precision or coarser; must fall in quote window.
+    FxConversion:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - request
+      - source_clearing_id
+      - target_clearing_id
+      - source_journal_id
+      - target_journal_id
+      - audit
+      properties:
+        id:
+          type: string
+          format: uuid
+        request:
+          $ref: '#/components/schemas/FxRecordRequest'
+        source_clearing_id:
+          type: string
+          format: uuid
+        target_clearing_id:
+          type: string
+          format: uuid
+        source_journal_id:
+          type: string
+          format: uuid
+        target_journal_id:
+          type: string
+          format: uuid
+        audit:
+          $ref: '#/components/schemas/LedgerAuditStamp'
+    FxReverseRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - reason_ref
+      properties:
+        reason_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+    FxReversal:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - conversion_id
+      - reason_ref
+      - source_journal_id
+      - target_journal_id
+      - audit
+      properties:
+        id:
+          type: string
+          format: uuid
+        conversion_id:
+          type: string
+          format: uuid
+        reason_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+        source_journal_id:
+          type: string
+          format: uuid
+        target_journal_id:
+          type: string
+          format: uuid
+        audit:
+          $ref: '#/components/schemas/LedgerAuditStamp'
+    SettlementComponentKind:
+      type: string
+      enum:
+      - supplier
+      - operator_commission
+      - processor_fee
+      - platform_margin
+      - refund_reserve
+    SettlementRule:
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - amount_minor
+        properties:
+          kind:
+            const: fixed
+          amount_minor:
+            type: string
+            pattern: ^(0|[1-9][0-9]{0,18})$
+            description: Nonnegative exact minor units, maximum 9223372036854775807 (checked by service).
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - bps
+        properties:
+          kind:
+            const: percentage
+          bps:
+            type: integer
+            minimum: 0
+            maximum: 10000
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        properties:
+          kind:
+            const: remainder
+    SettlementComponentInput:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - reference_id
+      - kind
+      - payable_account_id
+      - rule
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        reference_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        kind:
+          $ref: '#/components/schemas/SettlementComponentKind'
+        partner_id:
+          oneOf:
+          - type: string
+            format: uuid
+            not:
+              const: 00000000-0000-0000-0000-000000000000
+          - type: 'null'
+        payable_account_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        due_at:
+          oneOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+        rule:
+          $ref: '#/components/schemas/SettlementRule'
+    SettlementPlanRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - collection_account_id
+      - components
+      properties:
+        collection_account_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        components:
+          type: array
+          items:
+            $ref: '#/components/schemas/SettlementComponentInput'
+          minItems: 2
+          maxItems: 32
+    SettlementComponent:
+      type: object
+      additionalProperties: false
+      required:
+      - definition
+      - initial_budget_minor
+      properties:
+        definition:
+          $ref: '#/components/schemas/SettlementComponentInput'
+        initial_budget_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: Nonnegative exact minor units, maximum 9223372036854775807 (checked by service).
+    SettlementPlan:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - intent_id
+      - booking_id
+      - money
+      - collection_account_id
+      - components
+      - audit
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        intent_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        booking_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        money:
+          $ref: '#/components/schemas/Money'
+        collection_account_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        components:
+          type: array
+          items:
+            $ref: '#/components/schemas/SettlementComponent'
+          minItems: 2
+          maxItems: 32
+        audit:
+          $ref: '#/components/schemas/LedgerAuditStamp'
+    SettlementPosition:
+      type: object
+      additionalProperties: false
+      required:
+      - component_id
+      - budget_minor
+      - accrued_minor
+      - reserved_minor
+      - paid_minor
+      - eligible
+      properties:
+        component_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        budget_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: Nonnegative exact minor units, maximum 9223372036854775807 (checked by service).
+        accrued_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: Nonnegative exact minor units, maximum 9223372036854775807 (checked by service).
+        reserved_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: Nonnegative exact minor units, maximum 9223372036854775807 (checked by service).
+        paid_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: Nonnegative exact minor units, maximum 9223372036854775807 (checked by service).
+        eligible:
+          type: boolean
+    SettlementPlanView:
+      type: object
+      additionalProperties: false
+      required:
+      - plan
+      - positions
+      properties:
+        plan:
+          $ref: '#/components/schemas/SettlementPlan'
+        positions:
+          type: array
+          items:
+            $ref: '#/components/schemas/SettlementPosition'
+          minItems: 2
+          maxItems: 32
+    SettlementFundingRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - capture_event_id
+      properties:
+        capture_event_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+    SettlementShare:
+      type: object
+      additionalProperties: false
+      required:
+      - component_id
+      - amount_minor
+      properties:
+        component_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        amount_minor:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+    SettlementFunding:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - plan_id
+      - capture_event_id
+      - money
+      - shares
+      - journal_id
+      - audit
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        plan_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        capture_event_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        money:
+          $ref: '#/components/schemas/Money'
+        shares:
+          type: array
+          items:
+            $ref: '#/components/schemas/SettlementShare'
+          minItems: 1
+          maxItems: 32
+        journal_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        audit:
+          $ref: '#/components/schemas/LedgerAuditStamp'
+    SettlementAdjustmentRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - from_component_id
+      - to_component_id
+      - amount_minor
+      - evidence_ref
+      properties:
+        from_component_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        to_component_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        amount_minor:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+        evidence_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+    SettlementAdjustment:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - plan_id
+      - request
+      - moved_accrued_minor
+      - journal_id
+      - audit
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        plan_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        request:
+          $ref: '#/components/schemas/SettlementAdjustmentRequest'
+        moved_accrued_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: Nonnegative exact minor units, maximum 9223372036854775807 (checked by service).
+        journal_id:
+          oneOf:
+          - type: string
+            format: uuid
+            not:
+              const: 00000000-0000-0000-0000-000000000000
+          - type: 'null'
+        audit:
+          $ref: '#/components/schemas/LedgerAuditStamp'
+    SettlementReleaseRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - component_id
+      - eligible
+      - evidence_ref
+      properties:
+        component_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        eligible:
+          type: boolean
+        evidence_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+    SettlementRelease:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - plan_id
+      - request
+      - audit
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        plan_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        request:
+          $ref: '#/components/schemas/SettlementReleaseRequest'
+        audit:
+          $ref: '#/components/schemas/LedgerAuditStamp'
+    SettlementBatchLine:
+      type: object
+      additionalProperties: false
+      required:
+      - plan_id
+      - component_id
+      - amount_minor
+      properties:
+        plan_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        component_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        amount_minor:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+    SettlementBatchRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - partner_id
+      - currency
+      - disbursement_account_id
+      - lines
+      properties:
+        partner_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        currency:
+          $ref: '#/components/schemas/Money/properties/currency'
+        disbursement_account_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/SettlementBatchLine'
+          minItems: 1
+          maxItems: 32
+    SettlementBatch:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - request
+      - money
+      - audit
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        request:
+          $ref: '#/components/schemas/SettlementBatchRequest'
+        money:
+          $ref: '#/components/schemas/Money'
+        audit:
+          $ref: '#/components/schemas/LedgerAuditStamp'
+    SettlementBatchStatus:
+      type: string
+      enum:
+      - prepared
+      - approved
+      - unknown
+      - settled
+      - canceled
+    SettlementBatchCommand:
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - evidence_ref
+        properties:
+          kind:
+            const: approve
+          evidence_ref:
+            type: string
+            pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - evidence_ref
+        properties:
+          kind:
+            const: cancel_unexecuted
+          evidence_ref:
+            type: string
+            pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - evidence_ref
+        properties:
+          kind:
+            const: mark_unknown
+          evidence_ref:
+            type: string
+            pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - evidence_ref
+        - evidence_source
+        - actual
+        - occurred_at
+        properties:
+          kind:
+            const: confirm
+          evidence_ref:
+            type: string
+            pattern: ^[A-Za-z0-9_.:-]{1,128}$
+          evidence_source:
+            type: string
+            pattern: ^[A-Za-z0-9_.:-]{1,64}$
+          actual:
+            $ref: '#/components/schemas/Money'
+          occurred_at:
+            type: string
+            format: date-time
+    SettlementBatchEvent:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - batch_id
+      - revision
+      - command
+      - status
+      - journal_id
+      - audit
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        batch_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+        command:
+          $ref: '#/components/schemas/SettlementBatchCommand'
+        status:
+          $ref: '#/components/schemas/SettlementBatchStatus'
+        journal_id:
+          oneOf:
+          - type: string
+            format: uuid
+            not:
+              const: 00000000-0000-0000-0000-000000000000
+          - type: 'null'
+        audit:
+          $ref: '#/components/schemas/LedgerAuditStamp'
+    SettlementBatchView:
+      type: object
+      additionalProperties: false
+      required:
+      - batch
+      - status
+      - events
+      properties:
+        batch:
+          $ref: '#/components/schemas/SettlementBatch'
+        status:
+          $ref: '#/components/schemas/SettlementBatchStatus'
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/SettlementBatchEvent'
+          minItems: 0
+          maxItems: 3
+    OutboxSettlementPayload:
+      type: object
+      additionalProperties: false
+      required:
+      - kind
+      - record_id
+      - intent_id
+      - plan_id
+      - batch_id
+      properties:
+        kind:
+          type: string
+          enum:
+          - plan_created
+          - capture_allocated
+          - obligation_adjusted
+          - eligibility_changed
+          - batch_prepared
+          - batch_approved
+          - batch_unknown
+          - batch_settled
+          - batch_canceled
+        record_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        intent_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        plan_id:
+          oneOf:
+          - type: string
+            format: uuid
+            not:
+              const: 00000000-0000-0000-0000-000000000000
+          - type: 'null'
+        batch_id:
+          oneOf:
+          - type: string
+            format: uuid
+            not:
+              const: 00000000-0000-0000-0000-000000000000
+          - type: 'null'

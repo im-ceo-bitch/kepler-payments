@@ -45,7 +45,33 @@ async fn main() -> Result<()> {
             kepler_payments_service::providers::disable(&pool,Uuid::parse_str(tenant)?,Uuid::parse_str(route)?).await.map_err(|e|anyhow::anyhow!("provider disable failed: {e:?}"))?;
             println!("provider route disabled");
         }
-        _ => bail!("usage: migrate | tenant-create UUID | credential-issue TENANT_UUID intent_reader|intent_writer|ledger_reader|ledger_writer|payment_reader|payment_operator|payment_executor|event_consumer DAYS | credential-revoke UUID | provider-register MANIFEST_JSON | provider-disable TENANT_UUID ROUTE_UUID"),
+        [cmd,tenant,route,file] if cmd=="routing-policy-publish" => {
+            let bytes=std::fs::read(file)?;
+            if bytes.len()>16*1024 {bail!("policy too large");}
+            let policy:kepler_payments_protocol::routing::Policy=serde_json::from_slice(&bytes)?;
+            let result=kepler_payments_service::routing::publish_policy(&pool,Uuid::parse_str(tenant)?,Uuid::parse_str(route)?,&policy).await.map_err(|e|anyhow::anyhow!("policy publication failed: {e:?}"))?;
+            println!("{}",serde_json::to_string(&result)?);
+        }
+        [cmd,tenant,route,file] if cmd=="routing-health-report" => {
+            let bytes=std::fs::read(file)?;
+            if bytes.len()>16*1024 {bail!("health report too large");}
+            let health:kepler_payments_protocol::routing::HealthReport=serde_json::from_slice(&bytes)?;
+            let result=kepler_payments_service::routing::report_health(&pool,Uuid::parse_str(tenant)?,Uuid::parse_str(route)?,&health).await.map_err(|e|anyhow::anyhow!("health report failed: {e:?}"))?;
+            println!("{}",serde_json::to_string(&result)?);
+        }
+        [cmd,tenant,file] if cmd=="fx-rate-publish" => {
+            let bytes=std::fs::read(file)?;
+            if bytes.len()>16*1024 {bail!("rate publication too large");}
+            let rate:kepler_payments_domain::fx::RatePublication=serde_json::from_slice(&bytes)?;
+            let (result,replayed)=kepler_payments_service::fx::publish_rate(&pool,Uuid::parse_str(tenant)?,&rate).await.map_err(|e|anyhow::anyhow!("FX rate publication failed: {e:?}"))?;
+            println!("{}",serde_json::to_string(&serde_json::json!({"rate":result,"replayed":replayed}))?);
+        }
+        [cmd,tenant,currency,account] if cmd=="fx-clearing-register" => {
+            let currency:kepler_payments_domain::Currency=serde_json::from_value(serde_json::json!(currency))?;
+            kepler_payments_service::fx::register_clearing(&pool,Uuid::parse_str(tenant)?,currency,Uuid::parse_str(account)?).await.map_err(|e|anyhow::anyhow!("FX clearing registration failed: {e:?}"))?;
+            println!("FX clearing account registered");
+        }
+        _ => bail!("usage: migrate | tenant-create UUID | credential-issue TENANT_UUID intent_reader|intent_writer|ledger_reader|ledger_writer|payment_reader|payment_operator|payment_executor|event_consumer|fx_reader|fx_quoter|fx_poster|settlement_reader|settlement_operator|settlement_approver|settlement_recorder DAYS | credential-revoke UUID | provider-register MANIFEST_JSON | provider-disable TENANT_UUID ROUTE_UUID | routing-policy-publish TENANT_UUID ROUTE_UUID POLICY_JSON | routing-health-report TENANT_UUID ROUTE_UUID HEALTH_JSON | fx-rate-publish TENANT_UUID RATE_JSON | fx-clearing-register TENANT_UUID CURRENCY ACCOUNT_UUID"),
     }
     Ok(())
 }

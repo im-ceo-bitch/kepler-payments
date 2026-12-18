@@ -61,3 +61,7 @@ No real Stripe webhook reception or remote sandbox call was tested; credentials 
 4. This block adds a transport mechanism for one backend subscriber, not multidestination push/partner webhooks, universal bank connectivity, merchant activation, settlement, FX, automatic Ledger postings or production readiness.
 
 GitHub unpacker: use the root-level `payments-stage-06-reliability.zip` (no outer project directory). The supplied workflow skips .github/workflows and rust-toolchain.toml; these were not changed in this block. It commits with `[skip ci]`, so manually run CI after extraction and before deployment. Ensure repository has the Block 05 workflow/toolchain already; the ZIP workflow cannot update these protected paths.
+
+## Block 09 notification extension
+
+The same leased delivery transport handles settlement.changed.v1 per affected intent. See [SETTLEMENT.md](SETTLEMENT.md). Consumers must refresh authoritative records; do not infer paid or bank cash from notification receipt.

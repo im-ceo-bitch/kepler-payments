@@ -62,3 +62,11 @@ Migration 0004 is additive, preserves 0001–0003. The service startup check enf
 ## Block 06 update
 
 VerifiedEvent now also carries intent_id. Adapter signature verification identifies a registered route and an existing authorization/operation anchor; callbacks cannot constitute bank success. See [RELIABILITY.md](RELIABILITY.md) for the durable inbox, recovery worker and outbox contract. Earlier scope statements describe Block 04.
+
+## Block 07 update
+
+The routing contract in protocol::routing defines versioned policy and health, exact fee estimation, deterministic decisions and an in-memory RoutedInstrument bound to a route and decision. No new provider endpoint or vendor-specific success mapping was introduced. See [ROUTING.md](ROUTING.md).
+
+## Block 08 update
+
+Accounting FX rate/exponent math is separate from vendor wire scaling. The Kepler Payment Protocol still requires exact original currency and amount for every operation; no silent currency substitution or implicit conversion. See [FX.md](FX.md).

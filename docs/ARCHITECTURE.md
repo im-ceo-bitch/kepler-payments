@@ -67,3 +67,21 @@ to a maintained time library with exact timestamp/API compatibility in a later b
 ## Block 06 extension
 
 The original outbox and lifecycle streams now have transactional enqueue triggers and separate RLS-protected delivery and read-only recovery state. Verified callback receipts are append-only. Native and Worker consumers share the versioned HTTP contract, not the database. See [RELIABILITY.md](RELIABILITY.md).
+
+## Block 07 extension
+
+The routing module and protocol types add durable, explainable planning and append-only policy, health and observed telemetry. The route is revalidated under intent and route locks at the original unique claim boundary. This preserves the same service, PostgreSQL and transactional outbox, without booking duplication or a new microservice. See [ROUTING.md](ROUTING.md).
+
+## Block 08 extension
+
+Multi-currency accounting uses exact rational directional rate publications and immutable quote snapshots. FX records are posted as two linked balanced ledger journals in one PostgreSQL transaction with a deferred pair guard. No new microservice, booking logic, currency trading or bank execution. See [FX.md](FX.md).
+
+## Block 09 extension
+
+Settlement plans, component budgets, capture allocations, reclassifications,
+eligibility revisions, payout batches and state history are append-only records.
+PostgreSQL RLS and per-tenant advisory transaction lock serialize mutations including
+cross-intent batches. Constraints verify position conservation, reservation caps,
+exact journal linkage, actor roles and transaction closure. Deferred outbox
+notification per affected intent preserves existing delivery. Internal obligations
+and actual money movement remain separate. See [SETTLEMENT.md](SETTLEMENT.md).

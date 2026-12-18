@@ -162,14 +162,14 @@ cargo run --locked -p kepler-payments-service --bin kepler-payments-admin -- pro
 Issue the separate payment_executor credential through the admin CLI and store it securely as
 `KEPLER_EXECUTOR_TOKEN[_FILE]`. Keep `KEPLER_STRIPE_SECRET[_FILE]` only in the operator process.
 Create an intent and submit authorize through the existing API using separate intent_writer
-and payment_operator credentials. Read the returned operation UUID. Example command:
+and payment_operator credentials. Read the returned operation UUID. **Block 07:** publish the approved policy and fresh health, call routing/plan, and use the selected Stripe route and decision UUID (see [ROUTING.md](ROUTING.md)). Example command:
 ```bash
 # Use the Stripe sandbox's documented test PaymentMethod, not any real card data.
 KEPLER_STRIPE_PAYMENT_METHOD=pm_card_visa target/debug/kepler-stripe-sandbox dispatch \
-  "$ROUTE_UUID" "$INTENT_UUID" "$OPERATION_UUID" "$CORRELATION_UUID"
+  "$ROUTE_UUID" "$INTENT_UUID" "$OPERATION_UUID" "$CORRELATION_UUID" "$DECISION_UUID"
 ```
 For full capture or cancel, queue the corresponding existing lifecycle command and run the same
-dispatch command with its new operation UUID, **without** any PaymentMethod variable or file.
+dispatch command with its new operation UUID, **without** a decision UUID or any PaymentMethod variable or file.
 Use an idempotency key per business command. The CLI returns snapshot JSON on stdout; a pending or
 unknown operation exits nonzero after showing the snapshot. Read the lifecycle even after local
 errors. For in_flight, unknown, requires_action, timeout or interruption, use only:

@@ -1,6 +1,8 @@
 //! Financial domain types. No provider execution or settlement.
+pub mod fx;
 pub mod ledger;
 pub mod lifecycle;
+pub mod settlement;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
@@ -161,6 +163,13 @@ pub enum Role {
     PaymentOperator,
     PaymentExecutor,
     EventConsumer,
+    FxReader,
+    FxQuoter,
+    FxPoster,
+    SettlementReader,
+    SettlementOperator,
+    SettlementApprover,
+    SettlementRecorder,
 }
 impl Role {
     pub fn parse(value: &str) -> Option<Self> {
@@ -173,6 +182,13 @@ impl Role {
             "payment_operator" => Some(Self::PaymentOperator),
             "payment_executor" => Some(Self::PaymentExecutor),
             "event_consumer" => Some(Self::EventConsumer),
+            "fx_reader" => Some(Self::FxReader),
+            "fx_quoter" => Some(Self::FxQuoter),
+            "fx_poster" => Some(Self::FxPoster),
+            "settlement_reader" => Some(Self::SettlementReader),
+            "settlement_operator" => Some(Self::SettlementOperator),
+            "settlement_approver" => Some(Self::SettlementApprover),
+            "settlement_recorder" => Some(Self::SettlementRecorder),
             _ => None,
         }
     }
@@ -186,6 +202,13 @@ impl Role {
             Self::PaymentOperator => "payment_operator",
             Self::PaymentExecutor => "payment_executor",
             Self::EventConsumer => "event_consumer",
+            Self::FxReader => "fx_reader",
+            Self::FxQuoter => "fx_quoter",
+            Self::FxPoster => "fx_poster",
+            Self::SettlementReader => "settlement_reader",
+            Self::SettlementOperator => "settlement_operator",
+            Self::SettlementApprover => "settlement_approver",
+            Self::SettlementRecorder => "settlement_recorder",
         }
     }
     pub const fn can_write(self) -> bool {
@@ -212,6 +235,33 @@ impl Role {
     pub const fn can_execute_payment(self) -> bool {
         matches!(self, Self::PaymentExecutor)
     }
+    pub const fn can_read_fx(self) -> bool {
+        matches!(self, Self::FxReader | Self::FxQuoter | Self::FxPoster)
+    }
+    pub const fn can_quote_fx(self) -> bool {
+        matches!(self, Self::FxQuoter)
+    }
+    pub const fn can_post_fx(self) -> bool {
+        matches!(self, Self::FxPoster)
+    }
+    pub const fn can_read_settlement(self) -> bool {
+        matches!(
+            self,
+            Self::SettlementReader
+                | Self::SettlementOperator
+                | Self::SettlementApprover
+                | Self::SettlementRecorder
+        )
+    }
+    pub const fn can_operate_settlement(self) -> bool {
+        matches!(self, Self::SettlementOperator)
+    }
+    pub const fn can_approve_settlement(self) -> bool {
+        matches!(self, Self::SettlementApprover)
+    }
+    pub const fn can_record_settlement(self) -> bool {
+        matches!(self, Self::SettlementRecorder)
+    }
     pub fn capabilities(self) -> Vec<&'static str> {
         match self {
             Self::IntentReader => vec!["payment_intents.draft.read"],
@@ -224,14 +274,36 @@ impl Role {
                 "ledger.accounts.create",
                 "ledger.journals.post",
             ],
-            Self::PaymentReader => vec!["payment_lifecycle.read", "providers.read"],
+            Self::PaymentReader => vec!["payment_lifecycle.read", "providers.read", "routing.read"],
             Self::PaymentOperator => vec![
                 "payment_lifecycle.read",
                 "payment_lifecycle.command",
                 "providers.read",
+                "routing.read",
+                "routing.plan",
             ],
-            Self::PaymentExecutor => vec!["payment_lifecycle.read", "providers.read"],
+            Self::PaymentExecutor => {
+                vec!["payment_lifecycle.read", "providers.read", "routing.read"]
+            }
             Self::EventConsumer => vec!["outbox.consume"],
+            Self::FxReader => vec!["fx.read"],
+            Self::FxQuoter => vec!["fx.read", "fx.quote"],
+            Self::FxPoster => vec!["fx.read", "fx.record", "fx.reverse"],
+            Self::SettlementReader => vec!["settlement.read"],
+            Self::SettlementOperator => vec![
+                "settlement.read",
+                "settlement.plan",
+                "settlement.allocate",
+                "settlement.adjust",
+                "settlement.prepare",
+            ],
+            Self::SettlementApprover => vec![
+                "settlement.read",
+                "settlement.release",
+                "settlement.approve",
+                "settlement.cancel",
+            ],
+            Self::SettlementRecorder => vec!["settlement.read", "settlement.record"],
         }
     }
 }

@@ -19,4 +19,15 @@ GRANT UPDATE (available_at,attempts,lease_id,lease_actor,lease_until,delivered_a
 GRANT UPDATE (available_at,attempts,lease_id,lease_until,completed_at) ON kepler_payments.reconciliation_jobs TO :"runtime_role";
 REVOKE UPDATE, DELETE, TRUNCATE ON kepler_payments.outbox_events,kepler_payments.webhook_events FROM :"runtime_role";
 REVOKE DELETE, TRUNCATE ON kepler_payments.outbox_delivery,kepler_payments.reconciliation_jobs FROM :"runtime_role";
+GRANT SELECT ON kepler_payments.routing_policies,kepler_payments.routing_health TO :"runtime_role";
+GRANT SELECT,INSERT ON kepler_payments.routing_decisions,kepler_payments.routing_attempt_measurements TO :"runtime_role";
+REVOKE INSERT,UPDATE,DELETE,TRUNCATE ON kepler_payments.routing_policies,kepler_payments.routing_health FROM :"runtime_role";
+REVOKE UPDATE,DELETE,TRUNCATE ON kepler_payments.routing_decisions,kepler_payments.routing_attempt_measurements FROM :"runtime_role";
+GRANT SELECT ON kepler_payments.fx_rates,kepler_payments.fx_clearing_accounts TO :"runtime_role";
+GRANT SELECT,INSERT ON kepler_payments.fx_quotes,kepler_payments.fx_conversions,kepler_payments.fx_reversals TO :"runtime_role";
+REVOKE INSERT,UPDATE,DELETE,TRUNCATE ON kepler_payments.fx_rates,kepler_payments.fx_clearing_accounts FROM :"runtime_role";
+REVOKE UPDATE,DELETE,TRUNCATE ON kepler_payments.fx_quotes,kepler_payments.fx_conversions,kepler_payments.fx_reversals FROM :"runtime_role";
+GRANT SELECT,INSERT ON kepler_payments.settlement_plans,kepler_payments.settlement_components,kepler_payments.settlement_funding,kepler_payments.settlement_funding_lines,kepler_payments.settlement_adjustments,kepler_payments.settlement_releases,kepler_payments.settlement_batches,kepler_payments.settlement_batch_lines,kepler_payments.settlement_batch_events TO :"runtime_role";
+GRANT SELECT ON kepler_payments.settlement_positions,kepler_payments.settlement_batch_status TO :"runtime_role";
+REVOKE UPDATE,DELETE,TRUNCATE ON kepler_payments.settlement_plans,kepler_payments.settlement_components,kepler_payments.settlement_funding,kepler_payments.settlement_funding_lines,kepler_payments.settlement_adjustments,kepler_payments.settlement_releases,kepler_payments.settlement_batches,kepler_payments.settlement_batch_lines,kepler_payments.settlement_batch_events FROM :"runtime_role";
 COMMIT;

@@ -9,7 +9,7 @@ use axum::{
     Router,
 };
 use kepler_payments_domain::lifecycle::{OperationKind, Phase};
-use kepler_payments_protocol::{InstrumentRef, Method};
+use kepler_payments_protocol::{routing::RoutedInstrument, InstrumentRef, Method};
 use kepler_payments_service::reliability;
 use kepler_payments_service::{
     adapter_engine::{self, Execution},
@@ -50,12 +50,16 @@ async fn main() -> Result<()> {
             return run_reliability(cmd, parse_id(route)?).await;
         }
     }
-    let [cmd, route, intent, operation, correlation] = args.as_slice() else {
-        bail!("usage: route-json TENANT_UUID ROUTE_UUID STRIPE_ACCOUNT_ID | dispatch ROUTE_UUID INTENT_UUID OPERATION_UUID CORRELATION_UUID | lookup ROUTE_UUID INTENT_UUID OPERATION_UUID CORRELATION_UUID | serve-webhooks ROUTE_UUID | recover ROUTE_UUID");
+    let [cmd, route, intent, operation, correlation, tail @ ..] = args.as_slice() else {
+        bail!("usage: route-json TENANT_UUID ROUTE_UUID STRIPE_ACCOUNT_ID | dispatch ROUTE_UUID INTENT_UUID OPERATION_UUID CORRELATION_UUID [DECISION_UUID_FOR_AUTHORIZE] | lookup ROUTE_UUID INTENT_UUID OPERATION_UUID CORRELATION_UUID | serve-webhooks ROUTE_UUID | recover ROUTE_UUID");
     };
-    if !matches!(cmd.as_str(), "dispatch" | "lookup") {
+    if !matches!(cmd.as_str(), "dispatch" | "lookup")
+        || tail.len() > 1
+        || (cmd == "lookup" && !tail.is_empty())
+    {
         bail!("unknown command");
     }
+    let routing_decision_id = tail.first().map(|id| parse_id(id)).transpose()?;
     let route_id = parse_id(route)?;
     let intent_id = parse_id(intent)?;
     let operation_id = parse_id(operation)?;
@@ -104,13 +108,21 @@ async fn main() -> Result<()> {
     }
 
     let instrument = if cmd == "dispatch" && op.kind == OperationKind::Authorize {
+        if routing_decision_id.is_none() {
+            bail!("initial authorization requires a routing decision UUID");
+        }
         let pm = config::secret("KEPLER_STRIPE_PAYMENT_METHOD")?;
         if !stripe::valid_payment_method(&pm) {
             bail!("a Stripe PaymentMethod reference is required");
         }
         Some(
-            InstrumentRef::new(pm)
-                .map_err(|_| anyhow::anyhow!("invalid PaymentMethod reference"))?,
+            RoutedInstrument::new(
+                route_id,
+                routing_decision_id.context("decision required")?,
+                InstrumentRef::new(pm)
+                    .map_err(|_| anyhow::anyhow!("invalid PaymentMethod reference"))?,
+            )
+            .map_err(|_| anyhow::anyhow!("invalid routed instrument"))?,
         )
     } else {
         if std::env::var_os("KEPLER_STRIPE_PAYMENT_METHOD").is_some()
@@ -132,6 +144,7 @@ async fn main() -> Result<()> {
         intent: intent_id,
         operation: operation_id,
         method: Method::Card,
+        routing_decision_id,
         trace: Trace {
             correlation_id,
             request_id: Uuid::new_v4(),

@@ -56,7 +56,7 @@ fn executor(p: Principal) -> Result<(), StoreError> {
     }
 }
 // Serialize all changes for one tenant + intent across every process. Hash collisions only serialize unrelated work.
-async fn lock(
+pub(crate) async fn lock(
     tx: &mut Transaction<'_, Postgres>,
     tenant: Uuid,
     intent: Uuid,
@@ -67,7 +67,7 @@ async fn lock(
         .await?;
     Ok(())
 }
-async fn load(
+pub(crate) async fn load(
     tx: &mut Transaction<'_, Postgres>,
     tenant: Uuid,
     intent: Uuid,
@@ -293,13 +293,17 @@ pub async fn record_evidence(
 /// in the SAME transaction as the unique dispatch claim. Legacy claim is not an adapter permit.
 pub(crate) async fn claim_registered(
     pool: &PgPool,
-    p: Principal,
-    intent: Uuid,
-    operation: Uuid,
+    job: crate::adapter_engine::Execution,
     route: &kepler_payments_protocol::Route,
-    method: kepler_payments_protocol::Method,
-    trace: Trace,
 ) -> Result<Snapshot, StoreError> {
+    let crate::adapter_engine::Execution {
+        principal: p,
+        intent,
+        operation,
+        method,
+        trace,
+        ..
+    } = job;
     executor(p)?;
     let mut tx = db::scoped(pool, p).await?;
     lock(&mut tx, p.tenant_id, intent).await?;
@@ -320,19 +324,19 @@ pub(crate) async fn claim_registered(
     if req.identity.operation_id != operation {
         return Err(StoreError::StateConflict);
     }
+    let decision =
+        if req.identity.kind == kepler_payments_domain::lifecycle::OperationKind::Authorize {
+            Some(crate::routing::verify_claim(&mut tx, job, &registered, &s).await?)
+        } else {
+            if job.routing_decision_id.is_some() {
+                return Err(StoreError::StateConflict);
+            }
+            None
+        };
     let next = s
         .claim(operation, &route.id.to_string())
         .map_err(transition)?;
-    crate::providers::bind(
-        &mut tx,
-        p,
-        intent,
-        route.id,
-        method,
-        trace,
-        req.identity.kind == kepler_payments_domain::lifecycle::OperationKind::Authorize,
-    )
-    .await?;
+    crate::providers::bind(&mut tx, p, intent, route.id, method, trace, decision).await?;
     append(
         &mut tx,
         p,
@@ -385,7 +389,7 @@ pub(crate) async fn registered_lookup(
     if op.provider_route.as_deref() != Some(route.id.to_string().as_str()) {
         return Err(StoreError::StateConflict);
     }
-    crate::providers::bind(&mut tx, p, intent, route.id, method, trace, false).await?;
+    crate::providers::bind(&mut tx, p, intent, route.id, method, trace, None).await?;
     tx.commit().await?;
     Ok(s)
 }

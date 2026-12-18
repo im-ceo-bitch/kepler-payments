@@ -50,7 +50,7 @@ curl -fsS http://127.0.0.1:8080/v1/payment-intents \
   -d '{"booking_id":"22222222-2222-4222-8222-222222222222","money":{"amount_minor":"150000","currency":"USD"}}'
 ```
 
-Repeat identical request to verify same ID and 200 replay. Do not use a test credential in production. Rotate by issuing a new credential, swapping the backend secret, verifying, and revoking old credential by its UUID (`credential-revoke UUID`). Use `cargo test --workspace --locked --all-targets` against a dedicated disposable database named with suffix `_test`, with `KEPLER_ENV=test` and the same roles/grants. Tests persist fixtures; never point tests at a live DB. Test and local environment databases must not be reachable from production.
+Repeat identical request to verify same ID and 200 replay. Do not use a test credential in production. Rotate by issuing a new credential, swapping the backend secret, verifying, and revoking old credential by its UUID (`credential-revoke UUID`). Use `cargo test --workspace --locked --all-targets --all-features -- --test-threads=4` against a dedicated disposable database named with suffix `_test`, with `KEPLER_ENV=test` and the same roles/grants. Tests persist fixtures; never point tests at a live DB. Test and local environment databases must not be reachable from production.
 
 ## Release gate
 - CI: Rust compile/lint, migrations, PostgreSQL integration tests, dependency audit, release build, Docker build. CI formats the working copy; commit the formatted code separately. Tag `v...` only after reviewing and committing lockfile and verifying checks. Tag workflow publishes a GHCR release candidate, not a production deployment. Pin third-party action SHAs and base-image digests in the target repository before production.
@@ -84,3 +84,19 @@ database, credentials and deployment. See [Stripe sandbox operations](STRIPE_SAN
 ## Upgrade to Block 06
 
 See [RELIABILITY.md](RELIABILITY.md) for migration 0006, outbox consumer provisioning, sandbox listener isolation, recovery and monitoring. Stop old writers, migrate as owner, reapply runtime grants and verify runtime guard. Do not run destructive rollback or repeat financial commands.
+
+## Upgrade to Block 07
+
+Stop old writers, migrate through 0007, reapply least-privilege grants, check readiness and run routing-integrity.sql. Publish scoped policies and verified health; no policy or stale health means no authorization dispatch. Do not downgrade executors to bypass routing. See [ROUTING.md](ROUTING.md).
+
+## Upgrade to Block 08
+
+Back up the financial schema; stop old writers; preflight reserved journal namespace; apply 0008 and runtime grants; run all integrity audits including fx-integrity.sql. Configure dedicated clearing accounts and actual verified directional rates before using quotes. Issue distinct fx_reader, fx_quoter and fx_poster roles, never use owner credentials in backend. No destructive rollback of paired journals. See [FX.md](FX.md).
+
+## Upgrade to Block 09
+
+Stop writers, verify backup, ensure existing consumers accept the new settlement
+outbox type, apply 0009 with owner and reapply runtime grants. Run previous and new
+integrity checks, verify readiness, provision narrowly scoped roles and configure
+reviewed receivable/liability/disbursement accounts. No historical backfill or
+bank payout executor. See [SETTLEMENT.md](SETTLEMENT.md).

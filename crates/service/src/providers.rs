@@ -90,7 +90,7 @@ pub(crate) async fn bind(
     route: Uuid,
     method: Method,
     trace: Trace,
-    initial: bool,
+    decision: Option<Uuid>,
 ) -> Result<(), StoreError> {
     let method = serde_json::to_value(method).map_err(|_| StoreError::Invalid)?;
     let method = method.as_str().ok_or(StoreError::Invalid)?;
@@ -102,10 +102,10 @@ pub(crate) async fn bind(
             Err(StoreError::StateConflict)
         };
     }
-    if !initial {
+    if decision.is_none() {
         return Err(StoreError::StateConflict);
     }
-    sqlx::query("INSERT INTO kepler_payments.provider_intent_bindings(tenant_id,intent_id,route_id,method,actor_id,correlation_id,request_id) VALUES($1,$2,$3,$4,$5,$6,$7)").bind(p.tenant_id).bind(intent).bind(route).bind(method).bind(p.actor_id).bind(trace.correlation_id).bind(trace.request_id).execute(&mut **tx).await?;
+    sqlx::query("INSERT INTO kepler_payments.provider_intent_bindings(tenant_id,intent_id,route_id,method,actor_id,correlation_id,request_id,routing_decision_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)").bind(p.tenant_id).bind(intent).bind(route).bind(method).bind(p.actor_id).bind(trace.correlation_id).bind(trace.request_id).bind(decision).execute(&mut **tx).await?;
     Ok(())
 }
 

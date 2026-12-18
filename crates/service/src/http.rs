@@ -275,6 +275,7 @@ pub fn router(pool: PgPool) -> Router {
         .merge(crate::ledger_http::routes())
         .merge(crate::lifecycle_http::routes())
         .merge(crate::providers_http::routes())
+        .merge(crate::reliability_http::routes())
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(DefaultBodyLimit::max(16 * 1024))

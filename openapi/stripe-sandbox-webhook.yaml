@@ -1,0 +1,81 @@
+openapi: 3.1.0
+info:
+  title: Kepler Payments isolated Stripe sandbox listener
+  version: 0.1.0
+  description: Separate feature-gated test listener, never mounted by the default API. Accepts signed Stripe snapshot PaymentIntent events as lookup hints only. No money transition is derived from callback status.
+servers:
+- url: http://127.0.0.1:8080
+  description: Local development only. Dedicated sandbox HTTPS ingress required for remote Stripe.
+paths:
+  /v1/webhooks/stripe:
+    post:
+      operationId: receiveStripeSandboxEvent
+      parameters:
+      - name: Stripe-Signature
+        in: header
+        required: true
+        schema:
+          type: string
+          maxLength: 4096
+        description: Stripe HMAC-SHA256 v1 signature of the original request bytes and current signing timestamp; 300 second tolerance.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, object, type, livemode, created, data]
+              properties:
+                id:
+                  type: string
+                object:
+                  const: event
+                type:
+                  enum: [payment_intent.amount_capturable_updated, payment_intent.succeeded, payment_intent.canceled, payment_intent.payment_failed, payment_intent.requires_action, payment_intent.processing, payment_intent.created]
+                livemode:
+                  const: false
+                created:
+                  type: integer
+                data:
+                  type: object
+                  required: [object]
+                  properties:
+                    object:
+                      type: object
+                      required: [id, object, livemode, metadata]
+                      properties:
+                        id:
+                          type: string
+                        object:
+                          const: payment_intent
+                        livemode:
+                          const: false
+                        metadata:
+                          type: object
+                          required: [kepler_tenant, kepler_route, kepler_intent, kepler_authorization]
+                          properties:
+                            kepler_tenant:
+                              type: string
+                              format: uuid
+                            kepler_route:
+                              type: string
+                              format: uuid
+                            kepler_intent:
+                              type: string
+                              format: uuid
+                            kepler_authorization:
+                              type: string
+                              format: uuid
+      responses:
+        '200':
+          description: Verified durable receipt (including replay or unmatched event); does not mean a payment succeeded.
+        '400':
+          description: Invalid signature, unsupported event, malformed body or route/environment mismatch.
+        '401':
+          description: Listener executor credential is no longer valid.
+        '409':
+          description: Conflicting reuse of provider event ID with different body.
+        '413':
+          description: Body exceeds 256 KiB.
+        '503':
+          description: Database unavailable; provider may retry with a fresh signature.

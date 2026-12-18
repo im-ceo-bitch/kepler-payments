@@ -60,17 +60,19 @@ pub async fn verify_runtime(pool: &PgPool) -> anyhow::Result<()> {
         .fetch_one(pool).await.map_err(|_| anyhow::anyhow!("cannot verify runtime database role"))?;
     let (count, unsafe_owner): (i64, bool) = sqlx::query_as("SELECT count(*), coalesce(bool_or(pg_has_role(current_user,c.relowner,'MEMBER')),true) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='kepler_payments' AND c.relkind='r'")
         .fetch_one(pool).await.map_err(|_| anyhow::anyhow!("cannot verify runtime schema"))?;
-    let rls_count: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='kepler_payments' AND c.relname IN ('payment_intents','idempotency_records','audit_events','outbox_events','ledger_accounts','ledger_journals','ledger_lines','payment_lifecycle_events','provider_routes','provider_intent_bindings') AND c.relrowsecurity")
+    let rls_count: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='kepler_payments' AND c.relname IN ('payment_intents','idempotency_records','audit_events','outbox_events','ledger_accounts','ledger_journals','ledger_lines','payment_lifecycle_events','provider_routes','provider_intent_bindings','outbox_delivery','reconciliation_jobs','webhook_events') AND c.relrowsecurity")
         .fetch_one(pool).await.map_err(|_| anyhow::anyhow!("cannot verify row security"))?;
     // Fail closed if the account-isolation migration was not applied or its
     // unique index was removed/invalidated.
     let stripe_guard: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('kepler_payments.provider_routes') AND conname='stripe_sandbox_route_identity' AND convalidated) AND EXISTS (SELECT 1 FROM pg_index WHERE indrelid=to_regclass('kepler_payments.provider_routes') AND indexrelid=to_regclass('kepler_payments.stripe_sandbox_account_unique') AND indisunique AND indisvalid)"
     ).fetch_one(pool).await.map_err(|_| anyhow::anyhow!("cannot verify sandbox account isolation"))?;
-    if !safe || count < 12 || unsafe_owner || rls_count != 10 || !stripe_guard {
-        anyhow::bail!(
-            "unsafe runtime role or missing foundation/ledger/lifecycle/provider/account-isolation migrations"
-        );
+    let reliability_guard: i64=sqlx::query_scalar("SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='kepler_payments' AND NOT t.tgisinternal AND t.tgenabled IN ('O','A') AND ((c.relname='outbox_events' AND t.tgname IN ('outbox_delivery_enqueue','outbox_no_mutation')) OR (c.relname='payment_lifecycle_events' AND t.tgname='reconciliation_enqueue') OR (c.relname='webhook_events' AND t.tgname='webhook_no_mutation'))").fetch_one(pool).await.map_err(|_|anyhow::anyhow!("cannot verify reliability guards"))?;
+    if reliability_guard != 4 {
+        anyhow::bail!("missing or disabled reliability triggers");
+    }
+    if !safe || count < 15 || unsafe_owner || rls_count != 13 || !stripe_guard {
+        anyhow::bail!("unsafe runtime role or missing financial/reliability migrations");
     }
     Ok(())
 }

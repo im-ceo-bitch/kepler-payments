@@ -63,3 +63,7 @@ parameters. Test table-count queries are literals. No financial arithmetic, sche
 HTTP payloads, or booking logic changed. The replacement resolves the two vulnerability findings;
 Chrono's unmaintained advisory remains a warning with no fixed release, tracked for migration
 to a maintained time library with exact timestamp/API compatibility in a later block.
+
+## Block 06 extension
+
+The original outbox and lifecycle streams now have transactional enqueue triggers and separate RLS-protected delivery and read-only recovery state. Verified callback receipts are append-only. Native and Worker consumers share the versioned HTTP contract, not the database. See [RELIABILITY.md](RELIABILITY.md).

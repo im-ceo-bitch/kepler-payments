@@ -80,3 +80,7 @@ a unique account index and sandbox-route identity check; startup verifies their 
 No additional database access is granted. If migration detects duplicate existing account
 bindings, stop and investigate; do not erase financial history. Use separate sandbox
 database, credentials and deployment. See [Stripe sandbox operations](STRIPE_SANDBOX.md).
+
+## Upgrade to Block 06
+
+See [RELIABILITY.md](RELIABILITY.md) for migration 0006, outbox consumer provisioning, sandbox listener isolation, recovery and monitoring. Stop old writers, migrate as owner, reapply runtime grants and verify runtime guard. Do not run destructive rollback or repeat financial commands.

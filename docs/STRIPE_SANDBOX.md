@@ -221,5 +221,4 @@ provider capability declarations have been added. Visa/Mastercard are card schem
 acceptance depends on the acquiring partner. Apple Pay and Google Pay need a partner-enabled
 tokenization/checkout integration. Stripe sandbox use does not establish regional merchant eligibility.
 
-Block 06 (Webhook & Transaction Reliability) remains untouched. This adapter rejects all webhook
-verification requests (Unsupported), and no callback endpoint or outbox delivery worker is exposed.
+Block 06 adds optional endpoint-specific signature keys, an isolated sandbox webhook listener and read-only recovery worker. Without configured endpoint keys, verification fails closed. See [RELIABILITY.md](RELIABILITY.md). No webhook or provider execution route is exposed by the default API.

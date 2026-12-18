@@ -122,3 +122,51 @@ executed. This did not alter any financial schema or transition. No negative sec
 The Stripe adapter is documented in STRIPE_SANDBOX.md; source and offline test evidence, not
 external merchant connectivity, are delivered here. Its account ID, test token and actual sandbox
 result must be verified before representing a connected provider. Block 06 remains out of scope.
+
+## Block 06 — executed reliability verification (current)
+
+Base: original Block 05 archive, SHA-256
+`82f3e0e9e5499e353ce4634d65a4b5efccba178f1d991a0fd625398dd453f611`.
+All original migrations 0001–0005, GitHub Actions workflows, Rust toolchain, Dockerfile and Compose configurations are byte-identical. No original API path object was removed or modified. The new archive is cumulative and uses the rootless, GitHub Actions-compatible stage naming/layout.
+
+| Check | Actual result |
+|---|---|
+| Rust 1.94.0 / SQLx 0.9.1 | Build and locked dependency resolution succeeded |
+| cargo fmt --all -- --check | Passed |
+| cargo clippy --workspace --all-targets --all-features --locked -- -D warnings | Passed |
+| SQLx migrations on fresh isolated PostgreSQL 16.13 | All six applied; runtime grants applied |
+| Upgrade clone of Block 05 migrated database | Passed; 26 historical outbox events (23 existing + 3 test fixture events) and 1 intentionally unresolved registered operation backfilled |
+| Full workspace tests, fresh-install database and upgraded disposable database | **45 passed, 0 failed, 1 opt-in external Stripe sandbox test ignored** per run |
+| Final full suite, extended typed lifecycle delivery assertion | 45 passed, 0 failed, 1 external test ignored |
+| Independent Ledger, Lifecycle, Provider and Reliability SQL audits | All invariant queries returned zero violations; ledger debit/credit totals equal |
+| OpenAPI v1 | 17 paths, 19 distinct operation IDs, 25 schemas checked, 213 references resolved; original paths unchanged |
+| Separate sandbox OpenAPI | One path, one operation; YAML parsed |
+| Outbox schema instances | Two valid delivery envelopes accepted; seven invalid examples rejected |
+| cargo build --workspace --release --locked --bins | Passed |
+| cargo build --locked -p kepler-payments-service --release --features stripe-sandbox --bin kepler-stripe-sandbox | Passed |
+| Dependency audit | cargo-audit 0.23.0 exit 0; 268 locked dependencies, 1659 advisories loaded, no vulnerability findings, one unsuppressed unmaintained warning for Chrono 0.4.46 (RUSTSEC-2026-0543; no fixed upgrade) |
+| Actual external webhook reception, real bank sandbox, Cloudflare and backend deployment, Docker and production restore/load testing | Not performed; no credentials or real deployment access used |
+
+Integration coverage: 12 concurrent outbox claims for one event (one lease),
+actor and tenant fencing, expired lease recovery, stale ACK rejection, explicit backoff
+and idempotent ACK, immutable event records and RLS. Registered adapter fixture:
+one execute despite concurrent dispatch attempts; twelve concurrent callback deliveries
+deduplicated; conflicting duplicate and untrusted event rejected; unmatched and out-of-order
+event retained; provider API outage leaves unknown, a simulated expired recovery lease
+is recoverable with 12 competing workers and only one lookup, and the authenticated
+lookup resolves the original operation without a second execute. Every lifecycle revision
+and the draft pass through typed outbox delivery. Separate Stripe tests validate real
+HMAC raw-byte signature rules, key rotation, timestamp/replay boundary, altered payload,
+duplicate header/timestamp, sandbox and route mismatch. These tests use only synthetic
+fixtures; no actual money is moved. Database clock manipulation in tests is confined to an
+isolated disposable owner connection to avoid sleeps. No assertion was disabled.
+
+A first attempt to start PostgreSQL on a Unix socket failed because sandbox permissions did not
+permit socket creation; disabling Unix sockets and binding only loopback TCP corrected the
+local startup. The historical upgrade clone was made from the prior disposable PostgreSQL
+cluster, not any user/cloud database. The initial compile caught an edit typo in a byte comparison;
+it was fixed and the final full suite and clippy passed. No security checks were disabled.
+
+See RELIABILITY.md for boundaries: one logical backend subscriber, at-least-once transport,
+receiver-side durable deduplication required, sandbox-only provider listener, no real external
+test or production deployment. Block 07 has not started.

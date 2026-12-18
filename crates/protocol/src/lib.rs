@@ -313,10 +313,11 @@ pub trait PaymentAdapter: Send + Sync {
         headers: &'a [(&'a str, &'a [u8])],
     ) -> AdapterFuture<'a, VerifiedEvent>;
 }
-/// Verified event identity only. Financial results are resolved via authenticated lookup until Block 06 implements inbox/replay rules.
+/// Verified event identity only. An event wakes a read-only reconciliation job; never authorizes a financial transition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedEvent {
     pub route_id: Uuid,
+    pub intent_id: Uuid,
     pub provider_event_ref: String,
     pub operation_id: Uuid,
     pub occurred_at: DateTime<Utc>,
@@ -548,4 +549,111 @@ pub trait DisputeAdapter: PaymentAdapter {
         &'a self,
         req: &'a DisputeRequest,
     ) -> AdapterFuture<'a, DisputeObservation>;
+}
+
+/// Versioned at-least-once event delivery contract for kepler-backend.
+pub mod outbox {
+    use super::*;
+    use kepler_payments_domain::lifecycle::{Phase, Status};
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum EventType {
+        #[serde(rename = "payment_intent.draft_created.v1")]
+        DraftCreated,
+        #[serde(rename = "payment.lifecycle.changed.v1")]
+        LifecycleChanged,
+    }
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct DraftPayload {
+        pub intent_id: Uuid,
+        pub booking_id: Uuid,
+        pub status: Status,
+    }
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct LifecyclePayload {
+        pub event_id: Uuid,
+        pub intent_id: Uuid,
+        pub revision: i64,
+        pub status: Status,
+        pub money: Money,
+        pub authorized_minor: MinorUnits,
+        pub captured_minor: MinorUnits,
+        pub released_minor: MinorUnits,
+        pub operation_id: Uuid,
+        pub operation_kind: OperationKind,
+        pub operation_phase: Phase,
+        pub operation_money: Money,
+    }
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(untagged)]
+    pub enum Payload {
+        Draft(DraftPayload),
+        Lifecycle(LifecyclePayload),
+    }
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Delivery {
+        pub tenant_id: Uuid,
+        pub id: Uuid,
+        pub lease_id: Uuid,
+        pub lease_until: DateTime<Utc>,
+        pub attempts: i64,
+        pub correlation_id: Uuid,
+        pub event_type: EventType,
+        pub resource_id: Uuid,
+        pub payload: Payload,
+        pub created_at: DateTime<Utc>,
+    }
+    impl Delivery {
+        pub fn validate(&self, tenant: Uuid) -> Result<(), ProtocolError> {
+            if tenant.is_nil()
+                || self.tenant_id != tenant
+                || self.id.is_nil()
+                || self.lease_id.is_nil()
+                || self.resource_id.is_nil()
+                || self.correlation_id.is_nil()
+                || self.attempts < 1
+            {
+                return Err(ProtocolError::Invalid);
+            }
+            match (&self.event_type, &self.payload) {
+                (EventType::DraftCreated, Payload::Draft(d))
+                    if d.intent_id == self.resource_id
+                        && !d.booking_id.is_nil()
+                        && d.status == Status::Draft =>
+                {
+                    Ok(())
+                }
+                (EventType::LifecycleChanged, Payload::Lifecycle(l))
+                    if l.intent_id == self.resource_id
+                        && !l.event_id.is_nil()
+                        && !l.operation_id.is_nil()
+                        && l.revision > 0
+                        && l.money.amount_minor.get() > 0
+                        && l.operation_money.currency == l.money.currency
+                        && l.authorized_minor.get() <= l.money.amount_minor.get()
+                        && l.captured_minor
+                            .get()
+                            .checked_add(l.released_minor.get())
+                            .is_some_and(|n| n <= l.authorized_minor.get()) =>
+                {
+                    Ok(())
+                }
+                _ => Err(ProtocolError::Mismatch),
+            }
+        }
+    }
+    #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum CompletionOutcome {
+        Acknowledge,
+        Retry,
+    }
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct Completion {
+        pub lease_id: Uuid,
+        pub outcome: CompletionOutcome,
+    }
 }

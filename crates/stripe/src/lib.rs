@@ -365,9 +365,11 @@ fn search_query(req: &Request) -> String {
 
 /// One credential, one isolated Stripe account, one registered tenant route.
 /// No constructor accepts a URL, live credential, proxy, or custom TLS root.
+mod webhook;
 pub struct StripeSandbox {
     route: Route,
     http: Client,
+    webhook_keys: Vec<ring::hmac::Key>,
 }
 impl StripeSandbox {
     pub async fn connect(route: Route, secret: &str) -> Result<Self> {
@@ -392,7 +394,11 @@ impl StripeSandbox {
             .timeout(Duration::from_secs(8))
             .build()
             .map_err(transport)?;
-        let this = Self { route, http };
+        let this = Self {
+            route,
+            http,
+            webhook_keys: Vec::new(),
+        };
         // GET /v1/account identifies the account of this API key, not an arbitrary Connect account.
         let account: Account = this
             .get_json(this.http.get(format!("{BASE}/account")))
@@ -401,6 +407,15 @@ impl StripeSandbox {
             return Err(error(ErrorCode::Authentication));
         }
         Ok(this)
+    }
+    /// Endpoint-specific secrets; optional previous key supports rotation.
+    pub fn with_webhook_secrets(mut self, current: &str, previous: Option<&str>) -> Result<Self> {
+        sandbox_env()?;
+        self.webhook_keys = vec![webhook::key(current)?];
+        if let Some(key) = previous {
+            self.webhook_keys.push(webhook::key(key)?);
+        }
+        Ok(self)
     }
     async fn send(&self, req: RequestBuilder) -> Result<(u16, Vec<u8>)> {
         sandbox_env()?;
@@ -550,11 +565,19 @@ impl PaymentAdapter for StripeSandbox {
     }
     fn verify_webhook<'a>(
         &'a self,
-        _raw: &'a [u8],
-        _headers: &'a [(&'a str, &'a [u8])],
+        raw: &'a [u8],
+        headers: &'a [(&'a str, &'a [u8])],
     ) -> AdapterFuture<'a, VerifiedEvent> {
-        // Block 06 owns authenticated inbox/replay handling. No callback is accepted yet.
-        Box::pin(async { Err(error(ErrorCode::Unsupported)) })
+        Box::pin(async {
+            sandbox_env()?;
+            webhook::verify(
+                &self.route,
+                &self.webhook_keys,
+                raw,
+                headers,
+                Utc::now().timestamp(),
+            )
+        })
     }
 }
 

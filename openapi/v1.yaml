@@ -1,11 +1,11 @@
 openapi: 3.1.0
 info:
-  title: Kepler Payments Foundation, Ledger, Lifecycle & Provider Registry API
+  title: Kepler Payments Foundation, Ledger, Lifecycle, Providers & Reliability API
   version: 0.1.0
   description: Private v1 API. Immutable draft descriptors, append-only accounting journals, durable payment lifecycle
     commands. No actual movement of money. Cloudflare Access service authentication at ingress and independent serviceBearer
     at origin. No external provider outcome endpoint. Optional offline Stripe sandbox executor is separate from this API;
-    no live adapters or HTTP provider execution endpoint. Bound follow-up commands are validated against the registered capabilities.
+    no live adapters or HTTP provider execution endpoint. Bound follow-up commands are validated against the registered capabilities. At-least-once outbox leases require event_consumer; the separate sandbox webhook endpoint has its own specification.
 servers:
 - url: http://127.0.0.1:8080
   description: Local development only; staging/production use private HTTPS ingress.
@@ -703,6 +703,72 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+  /v1/outbox/claim:
+    post:
+      operationId: claimFinancialEvent
+      description: Requires event_consumer. Returns one 60-second tenant-scoped lease or null. Retried calls can acquire distinct events; lost leases become available after expiry. Stable event ID is the receiver deduplication key. No guaranteed delivery order.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: One leased event or null
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - $ref: '#/components/schemas/OutboxDelivery'
+                - type: 'null'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/outbox/{id}/complete:
+    post:
+      operationId: completeFinancialEventLease
+      description: Requires event_consumer. Acknowledge only after the receiver commits its deduplicated effects. Retry defers delivery with capped exponential backoff. Completion is fenced by actor, event and lease token; identical completion of the same lease is idempotent. Stale lease or opposing completion returns 409.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OutboxCompletion'
+      responses:
+        '204':
+          description: Completion accepted or identical completion replay
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
 components:
   securitySchemes:
     serviceBearer:
@@ -866,6 +932,7 @@ components:
           - payment_reader
           - payment_operator
           - payment_executor
+          - event_consumer
         api_version:
           type: string
           const: v1
@@ -883,6 +950,7 @@ components:
             - payment_lifecycle.read
             - payment_lifecycle.command
             - providers.read
+            - outbox.consume
         money_movement_enabled:
           type: boolean
           const: false
@@ -1432,3 +1500,109 @@ components:
         created_at:
           type: string
           format: date-time
+    OutboxCompletion:
+      type: object
+      additionalProperties: false
+      required: [lease_id, outcome]
+      properties:
+        lease_id:
+          type: string
+          format: uuid
+        outcome:
+          type: string
+          enum: [acknowledge, retry]
+    OutboxDraftPayload:
+      type: object
+      additionalProperties: false
+      required: [intent_id, booking_id, status]
+      properties:
+        intent_id:
+          type: string
+          format: uuid
+        booking_id:
+          type: string
+          format: uuid
+        status:
+          const: draft
+    OutboxLifecyclePayload:
+      type: object
+      additionalProperties: false
+      required: [event_id, intent_id, revision, status, money, authorized_minor, captured_minor, released_minor, operation_id, operation_kind, operation_phase, operation_money]
+      properties:
+        event_id:
+          type: string
+          format: uuid
+        intent_id:
+          type: string
+          format: uuid
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+        status:
+          $ref: '#/components/schemas/PaymentLifecycle/properties/status'
+        money:
+          $ref: '#/components/schemas/Money'
+        authorized_minor:
+          $ref: '#/components/schemas/PaymentLifecycle/properties/authorized_minor'
+        captured_minor:
+          $ref: '#/components/schemas/PaymentLifecycle/properties/captured_minor'
+        released_minor:
+          $ref: '#/components/schemas/PaymentLifecycle/properties/released_minor'
+        operation_id:
+          type: string
+          format: uuid
+        operation_kind:
+          $ref: '#/components/schemas/LifecycleOperation/properties/kind'
+        operation_phase:
+          $ref: '#/components/schemas/LifecycleOperation/properties/phase'
+        operation_money:
+          $ref: '#/components/schemas/LifecycleOperationMoney'
+    OutboxDelivery:
+      type: object
+      additionalProperties: false
+      required: [tenant_id, id, lease_id, lease_until, attempts, correlation_id, event_type, resource_id, payload, created_at]
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+        id:
+          type: string
+          format: uuid
+        lease_id:
+          type: string
+          format: uuid
+        lease_until:
+          type: string
+          format: date-time
+        attempts:
+          type: integer
+          format: int64
+          minimum: 1
+        correlation_id:
+          type: string
+          format: uuid
+        event_type:
+          type: string
+          enum: [payment_intent.draft_created.v1, payment.lifecycle.changed.v1]
+        resource_id:
+          type: string
+          format: uuid
+        payload:
+          oneOf:
+          - $ref: '#/components/schemas/OutboxDraftPayload'
+          - $ref: '#/components/schemas/OutboxLifecyclePayload'
+        created_at:
+          type: string
+          format: date-time
+      oneOf:
+      - properties:
+          event_type:
+            const: payment_intent.draft_created.v1
+          payload:
+            $ref: '#/components/schemas/OutboxDraftPayload'
+      - properties:
+          event_type:
+            const: payment.lifecycle.changed.v1
+          payload:
+            $ref: '#/components/schemas/OutboxLifecyclePayload'

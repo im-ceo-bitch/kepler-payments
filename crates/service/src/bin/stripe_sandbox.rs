@@ -1,8 +1,16 @@
 //! Explicit offline Stripe sandbox operator. Never included in the production image.
 #![forbid(unsafe_code)]
 use anyhow::{bail, Context, Result};
+use axum::{
+    body::Bytes,
+    extract::{DefaultBodyLimit, State},
+    http::{HeaderMap, StatusCode},
+    routing::post,
+    Router,
+};
 use kepler_payments_domain::lifecycle::{OperationKind, Phase};
 use kepler_payments_protocol::{InstrumentRef, Method};
+use kepler_payments_service::reliability;
 use kepler_payments_service::{
     adapter_engine::{self, Execution},
     auth, config, db,
@@ -10,6 +18,8 @@ use kepler_payments_service::{
     providers,
 };
 use kepler_payments_stripe::{self as stripe, StripeSandbox};
+use sqlx::PgPool;
+use std::{sync::Arc, time::Duration};
 use uuid::Uuid;
 
 fn parse_id(value: &str) -> Result<Uuid> {
@@ -35,8 +45,13 @@ async fn main() -> Result<()> {
         }
     }
 
+    if let [cmd, route] = args.as_slice() {
+        if matches!(cmd.as_str(), "serve-webhooks" | "recover") {
+            return run_reliability(cmd, parse_id(route)?).await;
+        }
+    }
     let [cmd, route, intent, operation, correlation] = args.as_slice() else {
-        bail!("usage: route-json TENANT_UUID ROUTE_UUID STRIPE_ACCOUNT_ID | dispatch ROUTE_UUID INTENT_UUID OPERATION_UUID CORRELATION_UUID | lookup ROUTE_UUID INTENT_UUID OPERATION_UUID CORRELATION_UUID");
+        bail!("usage: route-json TENANT_UUID ROUTE_UUID STRIPE_ACCOUNT_ID | dispatch ROUTE_UUID INTENT_UUID OPERATION_UUID CORRELATION_UUID | lookup ROUTE_UUID INTENT_UUID OPERATION_UUID CORRELATION_UUID | serve-webhooks ROUTE_UUID | recover ROUTE_UUID");
     };
     if !matches!(cmd.as_str(), "dispatch" | "lookup") {
         bail!("unknown command");
@@ -139,6 +154,124 @@ async fn main() -> Result<()> {
         .is_some_and(|op| op.phase.active())
     {
         bail!("operation remains unresolved; do not repeat dispatch or switch providers");
+    }
+    Ok(())
+}
+
+// Isolated sandbox listener: never mounted on the default service.
+#[derive(Clone)]
+struct Worker {
+    pool: PgPool,
+    adapter: Arc<StripeSandbox>,
+    token: Arc<str>,
+}
+impl Worker {
+    async fn principal(&self) -> std::result::Result<auth::Principal, auth::AuthError> {
+        auth::authenticate(&self.pool, &self.token).await
+    }
+    async fn run(self) {
+        loop {
+            match self.principal().await {
+                Ok(p) => {
+                    if reliability::recover_one(&self.pool, p, self.adapter.as_ref())
+                        .await
+                        .is_err()
+                    {
+                        tracing::warn!("sandbox recovery poll failed; claims retained");
+                    }
+                }
+                Err(_) => tracing::warn!("sandbox recovery credentials unavailable"),
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    }
+}
+async fn callback(State(w): State<Worker>, headers: HeaderMap, raw: Bytes) -> StatusCode {
+    let p = match w.principal().await {
+        Ok(p) => p,
+        Err(auth::AuthError::Invalid) => return StatusCode::UNAUTHORIZED,
+        Err(auth::AuthError::Database) => return StatusCode::SERVICE_UNAVAILABLE,
+    };
+    // Only the original signature field is forwarded. Duplicate header lines
+    // are preserved so the verifier can reject ambiguous inputs.
+    let signatures: Vec<(&str, &[u8])> = headers
+        .get_all("stripe-signature")
+        .iter()
+        .map(|v| ("stripe-signature", v.as_bytes()))
+        .collect();
+    match reliability::receive(
+        &w.pool,
+        p,
+        w.adapter.as_ref(),
+        &raw,
+        &signatures,
+        Uuid::new_v4(),
+    )
+    .await
+    {
+        Ok(_) => StatusCode::OK,
+        Err(db::StoreError::Database) => StatusCode::SERVICE_UNAVAILABLE,
+        Err(db::StoreError::Conflict) => StatusCode::CONFLICT,
+        Err(_) => StatusCode::BAD_REQUEST,
+    }
+}
+
+async fn run_reliability(cmd: &str, route_id: Uuid) -> Result<()> {
+    tracing_subscriber::fmt()
+        .json()
+        .with_env_filter("info")
+        .init();
+    let pool = config::pool("DATABASE_URL").await?;
+    db::verify_runtime(&pool).await?;
+    let database: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&pool)
+        .await?;
+    if !database.ends_with("_test") && !database.ends_with("_sandbox") {
+        bail!("dedicated sandbox database required");
+    }
+    let token = config::secret("KEPLER_EXECUTOR_TOKEN")?;
+    let p = auth::authenticate(&pool, &token)
+        .await
+        .map_err(|_| anyhow::anyhow!("executor authentication failed"))?;
+    let registered = providers::get_for_executor(&pool, p, route_id)
+        .await
+        .map_err(|_| anyhow::anyhow!("route unavailable"))?;
+    let secret = config::secret("KEPLER_STRIPE_SECRET")?;
+    let mut adapter = StripeSandbox::connect(registered.route(), &secret)
+        .await
+        .map_err(|_| anyhow::anyhow!("sandbox account verification failed"))?;
+    drop(secret);
+    if cmd == "serve-webhooks" {
+        let current = config::secret("KEPLER_STRIPE_WEBHOOK_SECRET")?;
+        let previous = if std::env::var_os("KEPLER_STRIPE_PREVIOUS_WEBHOOK_SECRET").is_some()
+            || std::env::var_os("KEPLER_STRIPE_PREVIOUS_WEBHOOK_SECRET_FILE").is_some()
+        {
+            Some(config::secret("KEPLER_STRIPE_PREVIOUS_WEBHOOK_SECRET")?)
+        } else {
+            None
+        };
+        adapter = adapter
+            .with_webhook_secrets(&current, previous.as_deref())
+            .map_err(|_| anyhow::anyhow!("invalid sandbox webhook signing secret"))?;
+    }
+    let worker = Worker {
+        pool,
+        adapter: Arc::new(adapter),
+        token: Arc::from(token),
+    };
+    if cmd == "recover" {
+        tokio::select! {_ = worker.run()=>{}, _ = tokio::signal::ctrl_c()=>{}}
+    } else {
+        let app = Router::new()
+            .route("/v1/webhooks/stripe", post(callback))
+            .layer(DefaultBodyLimit::max(256 * 1024))
+            .with_state(worker.clone());
+        let listener = tokio::net::TcpListener::bind(config::bind_addr()?).await?;
+        tracing::info!("isolated Stripe sandbox webhook listener started");
+        tokio::select! {
+            _=worker.run()=>{},
+            result=axum::serve(listener,app).with_graceful_shutdown(async {let _=tokio::signal::ctrl_c().await;})=>{result?;}
+        }
     }
     Ok(())
 }

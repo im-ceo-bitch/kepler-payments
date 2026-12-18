@@ -58,3 +58,7 @@ The old unregistered `lifecycle::claim` is now limited to the disposable test en
 ## Upgrade and rollback
 
 Migration 0004 is additive, preserves 0001–0003. The service startup check enforces presence and RLS. Deploy after migration/grant and all tests; update strict SDK clients together. Do not downgrade to a service that can execute unregistered claims after new operations are bound. Stop future dispatch before rollback and keep database records intact; inspect unresolved claims, never replay as new payments. No changes are required to Cloudflare or D1. Backend integration is still provisional until the real repository is supplied.
+
+## Block 06 update
+
+VerifiedEvent now also carries intent_id. Adapter signature verification identifies a registered route and an existing authorization/operation anchor; callbacks cannot constitute bank success. See [RELIABILITY.md](RELIABILITY.md) for the durable inbox, recovery worker and outbox contract. Earlier scope statements describe Block 04.

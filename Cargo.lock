@@ -981,9 +981,11 @@ name = "kepler-payments-stripe"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "hex",
  "kepler-payments-domain",
  "kepler-payments-protocol",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "tokio",

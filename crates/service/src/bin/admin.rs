@@ -45,7 +45,7 @@ async fn main() -> Result<()> {
             kepler_payments_service::providers::disable(&pool,Uuid::parse_str(tenant)?,Uuid::parse_str(route)?).await.map_err(|e|anyhow::anyhow!("provider disable failed: {e:?}"))?;
             println!("provider route disabled");
         }
-        _ => bail!("usage: migrate | tenant-create UUID | credential-issue TENANT_UUID intent_reader|intent_writer|ledger_reader|ledger_writer|payment_reader|payment_operator|payment_executor DAYS | credential-revoke UUID | provider-register MANIFEST_JSON | provider-disable TENANT_UUID ROUTE_UUID"),
+        _ => bail!("usage: migrate | tenant-create UUID | credential-issue TENANT_UUID intent_reader|intent_writer|ledger_reader|ledger_writer|payment_reader|payment_operator|payment_executor|event_consumer DAYS | credential-revoke UUID | provider-register MANIFEST_JSON | provider-disable TENANT_UUID ROUTE_UUID"),
     }
     Ok(())
 }

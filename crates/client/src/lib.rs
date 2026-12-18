@@ -347,6 +347,62 @@ impl Client {
         }
         Ok(snapshot)
     }
+    /// At-least-once finance event delivery. The receiver must commit its own
+    /// inbox deduplication and business effects before acknowledging this lease.
+    pub async fn claim_event(
+        &self,
+        correlation: Uuid,
+    ) -> Result<Option<kepler_payments_protocol::outbox::Delivery>, Error> {
+        if self.context(correlation).await?.role != "event_consumer" {
+            return Err(Error::Denied(403));
+        }
+        let res = self
+            .request(Method::POST, "v1/outbox/claim", correlation)?
+            .send()
+            .await
+            .map_err(|_| Error::Transport)?;
+        if res.status() != StatusCode::OK {
+            return Err(status_error(res.status()));
+        }
+        let (delivery, _): (Option<kepler_payments_protocol::outbox::Delivery>, _) =
+            parse(res, correlation).await?;
+        if let Some(ref d) = delivery {
+            d.validate(self.tenant).map_err(|_| Error::Contract)?;
+        }
+        Ok(delivery)
+    }
+    /// Completion is idempotent for the same active lease; stale tokens are rejected.
+    pub async fn complete_event(
+        &self,
+        event: Uuid,
+        completion: &kepler_payments_protocol::outbox::Completion,
+        correlation: Uuid,
+    ) -> Result<(), Error> {
+        if event.is_nil() || completion.lease_id.is_nil() {
+            return Err(Error::InvalidRequest);
+        }
+        if self.context(correlation).await?.role != "event_consumer" {
+            return Err(Error::Denied(403));
+        }
+        let res = self
+            .request(
+                Method::POST,
+                &format!("v1/outbox/{event}/complete"),
+                correlation,
+            )?
+            .json(completion)
+            .send()
+            .await
+            .map_err(|_| Error::Transport)?;
+        if res.status() != StatusCode::NO_CONTENT {
+            return Err(status_error(res.status()));
+        }
+        if uuid_header(res.headers(), "x-correlation-id")? != correlation {
+            return Err(Error::Contract);
+        }
+        uuid_header(res.headers(), "x-request-id")?;
+        Ok(())
+    }
     /// Persist key + command before sending; on uncertain result retain both and inspect lifecycle.
     /// HTTP 202 is durable acceptance, never proof of money movement. Replay is historical.
     pub async fn submit_payment_command(

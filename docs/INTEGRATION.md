@@ -1,6 +1,8 @@
 # kepler-backend integration contract (proposed v1)
 
-> **Block 05 current-note:** Block 05 changes no public HTTP paths or response models. For the Stripe sandbox, kepler-backend continues to create intents and submit lifecycle commands through the existing authenticated API; the separate operator supplies provider-issued references and executes the sandbox route. Do not deliver sandbox outbox records to production. Actual kepler-backend source and Cloudflare configuration remain unavailable.
+> **Block 06 current-note:** See [RELIABILITY.md](RELIABILITY.md) for the implemented pull/lease, ACK/retry, and verified backend snapshot findings. The previous notes below are historical.
+
+> **Block 05 historical note:** Block 05 changes no public HTTP paths or response models. For the Stripe sandbox, kepler-backend continues to create intents and submit lifecycle commands through the existing authenticated API; the separate operator supplies provider-issued references and executes the sandbox route. Do not deliver sandbox outbox records to production. Actual kepler-backend source and Cloudflare configuration remain unavailable.
 
 
 1. Backend authenticates application user, validates booking ownership, selects tenant, validates payable quote in its existing Package/Journey Engine. Backend uses a server-only token provisioned for the exact tenant; no credential is shipped to iOS or lattice-mobile.

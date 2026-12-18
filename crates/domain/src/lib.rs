@@ -160,6 +160,7 @@ pub enum Role {
     PaymentReader,
     PaymentOperator,
     PaymentExecutor,
+    EventConsumer,
 }
 impl Role {
     pub fn parse(value: &str) -> Option<Self> {
@@ -171,6 +172,7 @@ impl Role {
             "payment_reader" => Some(Self::PaymentReader),
             "payment_operator" => Some(Self::PaymentOperator),
             "payment_executor" => Some(Self::PaymentExecutor),
+            "event_consumer" => Some(Self::EventConsumer),
             _ => None,
         }
     }
@@ -183,6 +185,7 @@ impl Role {
             Self::PaymentReader => "payment_reader",
             Self::PaymentOperator => "payment_operator",
             Self::PaymentExecutor => "payment_executor",
+            Self::EventConsumer => "event_consumer",
         }
     }
     pub const fn can_write(self) -> bool {
@@ -228,6 +231,7 @@ impl Role {
                 "providers.read",
             ],
             Self::PaymentExecutor => vec!["payment_lifecycle.read", "providers.read"],
+            Self::EventConsumer => vec!["outbox.consume"],
         }
     }
 }

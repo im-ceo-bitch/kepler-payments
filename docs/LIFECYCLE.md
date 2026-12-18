@@ -56,3 +56,7 @@ Command JSON: `{"kind":"authorize"}`, `{"kind":"capture","money":{"amount_minor"
 ## Block 04 update
 
 Block 04 restricts legacy unregistered claim to KEPLER_ENV=test. Real adapter integration must use the registered bridge in PROTOCOL.md; it is not invoked by main. The Block 03 lifecycle and migrations remain intact.
+
+## Block 06 extension
+
+The previous block-specific limits above are historical. Registered claims are now queued for safe read-only recovery; all external evidence still flows through the existing strict state machine. See [RELIABILITY.md](RELIABILITY.md).

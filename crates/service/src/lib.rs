@@ -10,3 +10,6 @@ mod lifecycle_http;
 pub mod adapter_engine;
 pub mod providers;
 mod providers_http;
+
+pub mod reliability;
+mod reliability_http;

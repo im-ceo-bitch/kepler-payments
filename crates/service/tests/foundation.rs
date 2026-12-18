@@ -76,7 +76,12 @@ async fn call(
     let bytes = to_bytes(body, 64 * 1024).await.unwrap();
     (
         parts.status,
-        serde_json::from_slice(&bytes).unwrap(),
+        if parts.status == StatusCode::NO_CONTENT {
+            assert!(bytes.is_empty());
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        },
         parts.headers,
     )
 }
@@ -1186,6 +1191,9 @@ async fn adapter_claim_prevents_redispatch_and_disabled_route_can_reconcile() {
     struct Fixture {
         route: Route,
         calls: AtomicUsize,
+        lookups: AtomicUsize,
+        unavailable: std::sync::atomic::AtomicBool,
+        verified: std::sync::Mutex<Option<VerifiedEvent>>,
     }
     impl PaymentAdapter for Fixture {
         fn route(&self) -> &Route {
@@ -1207,6 +1215,12 @@ async fn adapter_claim_prevents_redispatch_and_disabled_route_can_reconcile() {
             r: &'a kepler_payments_protocol::Request,
         ) -> AdapterFuture<'a, Observation> {
             Box::pin(async move {
+                self.lookups.fetch_add(1, Ordering::SeqCst);
+                if self.unavailable.load(Ordering::SeqCst) {
+                    return Err(AdapterError {
+                        code: ErrorCode::Unavailable,
+                    });
+                }
                 Ok(Observation {
                     identity: r.identity.clone(),
                     evidence_id: "fixture-lookup-1".into(),
@@ -1220,11 +1234,17 @@ async fn adapter_claim_prevents_redispatch_and_disabled_route_can_reconcile() {
         fn verify_webhook<'a>(
             &'a self,
             _: &'a [u8],
-            _: &'a [(&'a str, &'a [u8])],
+            headers: &'a [(&'a str, &'a [u8])],
         ) -> AdapterFuture<'a, VerifiedEvent> {
-            Box::pin(async {
-                Err(AdapterError {
-                    code: ErrorCode::Unsupported,
+            Box::pin(async move {
+                // Test fixture only; real HMAC is covered in the Stripe crate.
+                if headers != [("fixture", b"verified".as_slice())] {
+                    return Err(AdapterError {
+                        code: ErrorCode::Authentication,
+                    });
+                }
+                self.verified.lock().unwrap().clone().ok_or(AdapterError {
+                    code: ErrorCode::Unknown,
                 })
             })
         }
@@ -1281,6 +1301,9 @@ async fn adapter_claim_prevents_redispatch_and_disabled_route_can_reconcile() {
     let adapter = Arc::new(Fixture {
         route,
         calls: AtomicUsize::new(0),
+        lookups: AtomicUsize::new(0),
+        unavailable: std::sync::atomic::AtomicBool::new(true),
+        verified: std::sync::Mutex::new(None),
     });
     let job = Execution {
         principal: Principal {
@@ -1322,9 +1345,164 @@ async fn adapter_claim_prevents_redispatch_and_disabled_route_can_reconcile() {
     providers::disable(&admin, a, adapter.route.id)
         .await
         .unwrap();
-    let resolved = adapter_engine::reconcile(&runtime, adapter.as_ref(), job)
+    use kepler_payments_service::reliability;
+    let event = VerifiedEvent {
+        route_id: adapter.route.id,
+        intent_id: intent,
+        operation_id: operation,
+        provider_event_ref: "evt_fixture".into(),
+        occurred_at: chrono::Utc::now(),
+    };
+    *adapter.verified.lock().unwrap() = Some(event.clone());
+    let headers = [("fixture", b"verified".as_slice())];
+    assert!(reliability::receive(
+        &runtime,
+        job.principal,
+        adapter.as_ref(),
+        b"event",
+        &[],
+        Uuid::new_v4()
+    )
+    .await
+    .is_err());
+    let mut copies = tokio::task::JoinSet::new();
+    for _ in 0..12 {
+        let adapter = adapter.clone();
+        let runtime = runtime.clone();
+        copies.spawn(async move {
+            reliability::receive(
+                &runtime,
+                job.principal,
+                adapter.as_ref(),
+                b"event",
+                &headers,
+                Uuid::new_v4(),
+            )
+            .await
+            .unwrap()
+        });
+    }
+    let mut fresh = 0;
+    while let Some(r) = copies.join_next().await {
+        let r = r.unwrap();
+        assert!(r.matched);
+        fresh += usize::from(!r.duplicate);
+    }
+    assert_eq!(fresh, 1);
+    assert!(reliability::receive(
+        &runtime,
+        job.principal,
+        adapter.as_ref(),
+        b"different",
+        &headers,
+        Uuid::new_v4()
+    )
+    .await
+    .is_err());
+    assert_eq!(
+        kepler_payments_service::lifecycle::get(&runtime, job.principal, intent)
+            .await
+            .unwrap()
+            .status,
+        Status::Unknown
+    );
+    let mut unmatched = event.clone();
+    unmatched.operation_id = Uuid::new_v4();
+    unmatched.provider_event_ref = "evt_unmatched".into();
+    *adapter.verified.lock().unwrap() = Some(unmatched);
+    assert!(
+        !reliability::receive(
+            &runtime,
+            job.principal,
+            adapter.as_ref(),
+            b"unmatched",
+            &headers,
+            Uuid::new_v4()
+        )
+        .await
+        .unwrap()
+        .matched
+    );
+    *adapter.verified.lock().unwrap() = Some(event.clone());
+    // Bank API outage: lookup fails, retry scheduled, payment still unknown.
+    assert!(
+        reliability::recover_one(&runtime, job.principal, adapter.as_ref())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !reliability::recover_one(&runtime, job.principal, adapter.as_ref())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        kepler_payments_service::lifecycle::get(&runtime, job.principal, intent)
+            .await
+            .unwrap()
+            .status,
+        Status::Unknown
+    );
+    assert_eq!(adapter.calls.load(Ordering::SeqCst), 1);
+    adapter.unavailable.store(false, Ordering::SeqCst);
+    sqlx::query("UPDATE kepler_payments.reconciliation_jobs SET available_at=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND operation_id=$2").bind(a).bind(operation).execute(&admin).await.unwrap();
+    // A crashed recovery lease must become claimable, not trigger a provider execute.
+    sqlx::query("UPDATE kepler_payments.reconciliation_jobs SET lease_id=$3,lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND operation_id=$2").bind(a).bind(operation).bind(Uuid::new_v4()).execute(&admin).await.unwrap();
+    let mut workers = tokio::task::JoinSet::new();
+    for _ in 0..12 {
+        let adapter = adapter.clone();
+        let runtime = runtime.clone();
+        workers.spawn(async move {
+            reliability::recover_one(&runtime, job.principal, adapter.as_ref())
+                .await
+                .unwrap()
+        });
+    }
+    let mut claims = 0;
+    while let Some(r) = workers.join_next().await {
+        claims += usize::from(r.unwrap());
+    }
+    assert_eq!(claims, 1);
+    assert_eq!(adapter.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(adapter.lookups.load(Ordering::SeqCst), 2);
+    let resolved = kepler_payments_service::lifecycle::get(&runtime, job.principal, intent)
         .await
         .unwrap();
+    // A late or out-of-order callback cannot roll a terminal state back.
+    let mut late = event;
+    late.provider_event_ref = "evt_late".into();
+    late.occurred_at -= chrono::Duration::seconds(60);
+    *adapter.verified.lock().unwrap() = Some(late);
+    assert!(
+        reliability::receive(
+            &runtime,
+            job.principal,
+            adapter.as_ref(),
+            b"late",
+            &headers,
+            Uuid::new_v4()
+        )
+        .await
+        .unwrap()
+        .matched
+    );
+    assert!(
+        !reliability::recover_one(&runtime, job.principal, adapter.as_ref())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        kepler_payments_service::lifecycle::get(&runtime, job.principal, intent)
+            .await
+            .unwrap(),
+        resolved
+    );
+    assert!(
+        sqlx::query("DELETE FROM kepler_payments.webhook_events WHERE tenant_id=$1")
+            .bind(a)
+            .execute(&admin)
+            .await
+            .is_err()
+    );
     assert_eq!(resolved.status, Status::Authorized);
     assert_eq!(adapter.calls.load(Ordering::SeqCst), 1);
     assert!(adapter_engine::dispatch(
@@ -1335,6 +1513,28 @@ async fn adapter_claim_prevents_redispatch_and_disabled_route_can_reconcile() {
     )
     .await
     .is_err());
+    // All revisions, including the resolved lifecycle snapshot, cross the typed
+    // outbox contract without leaking bank identifiers.
+    let (_, token) = credential(&admin, a, "event_consumer").await;
+    let consumer = auth::authenticate(&runtime, &token).await.unwrap();
+    let mut revisions = Vec::new();
+    let mut drafts = 0;
+    while let Some(delivery) = reliability::claim(&runtime, consumer).await.unwrap() {
+        use kepler_payments_protocol::outbox::Payload;
+        assert_eq!(delivery.resource_id, intent);
+        match &delivery.payload {
+            Payload::Draft(_) => drafts += 1,
+            Payload::Lifecycle(l) => revisions.push(l.revision),
+        }
+        let wire = serde_json::to_string(&delivery).unwrap();
+        assert!(!wire.contains("fixture-auth-1"));
+        reliability::finish(&runtime, consumer, delivery.id, delivery.lease_id, true)
+            .await
+            .unwrap();
+    }
+    revisions.sort_unstable();
+    assert_eq!(drafts, 1);
+    assert_eq!(revisions, (1..=resolved.revision).collect::<Vec<_>>());
 }
 
 // Compiled and run in ordinary CI; no provider network or secrets.
@@ -1652,4 +1852,178 @@ async fn stripe_partial_capture_is_rejected_before_queueing() {
     assert_eq!(full.0, StatusCode::ACCEPTED);
     let state: Snapshot = serde_json::from_value(full.1).unwrap();
     assert_eq!(state.status, Status::CapturePending);
+}
+
+#[tokio::test]
+async fn outbox_leases_are_durable_tenant_scoped_and_fenced() {
+    let admin = pool("ADMIN_DATABASE_URL").await;
+    let runtime = pool("DATABASE_URL").await;
+    let app = http::router(runtime.clone());
+    let a = tenant(&admin).await;
+    let b = tenant(&admin).await;
+    let (_, writer) = credential(&admin, a, "intent_writer").await;
+    let (_, consumer) = credential(&admin, a, "event_consumer").await;
+    let (_, other_actor) = credential(&admin, a, "event_consumer").await;
+    let (_, other_tenant) = credential(&admin, b, "event_consumer").await;
+    let draft = call(
+        &app,
+        "POST",
+        "/v1/payment-intents",
+        Some(&writer),
+        Some("delivery-test"),
+        Some(json!({"booking_id":Uuid::new_v4(),"money":{"amount_minor":"100","currency":"USD"}})),
+    )
+    .await;
+    assert_eq!(draft.0, StatusCode::CREATED);
+    let p = auth::authenticate(&runtime, &consumer).await.unwrap();
+    let mut workers = tokio::task::JoinSet::new();
+    for _ in 0..12 {
+        let runtime = runtime.clone();
+        workers.spawn(async move {
+            kepler_payments_service::reliability::claim(&runtime, p)
+                .await
+                .unwrap()
+        });
+    }
+    let mut deliveries = Vec::new();
+    while let Some(r) = workers.join_next().await {
+        if let Some(d) = r.unwrap() {
+            deliveries.push(d);
+        }
+    }
+    assert_eq!(deliveries.len(), 1);
+    let d = deliveries.pop().unwrap();
+    assert_eq!(d.tenant_id, a);
+    assert_eq!(json!(d.resource_id), draft.1["id"]);
+    let path = format!("/v1/outbox/{}/complete", d.id);
+    let ack = json!({"lease_id":d.lease_id,"outcome":"acknowledge"});
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &path,
+            Some(&other_tenant),
+            None,
+            Some(ack.clone())
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &path,
+            Some(&other_actor),
+            None,
+            Some(ack.clone())
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        call(&app, "POST", "/v1/outbox/claim", Some(&writer), None, None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/v1/outbox/claim",
+            Some(&other_tenant),
+            None,
+            None
+        )
+        .await
+        .1,
+        Value::Null
+    );
+    // Simulate process loss without a wall-clock sleep; admin is test-only.
+    sqlx::query("UPDATE kepler_payments.outbox_delivery SET lease_until=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND event_id=$2").bind(a).bind(d.id).execute(&admin).await.unwrap();
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &path,
+            Some(&consumer),
+            None,
+            Some(ack.clone())
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let restarted = http::router(runtime.clone());
+    let fresh = call(
+        &restarted,
+        "POST",
+        "/v1/outbox/claim",
+        Some(&consumer),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(fresh.0, StatusCode::OK);
+    assert_eq!(fresh.1["id"], json!(d.id));
+    assert_ne!(fresh.1["lease_id"], json!(d.lease_id));
+    assert_eq!(fresh.1["attempts"], 2);
+    let retry = json!({"lease_id":fresh.1["lease_id"],"outcome":"retry"});
+    let c = call(
+        &restarted,
+        "POST",
+        &path,
+        Some(&consumer),
+        None,
+        Some(retry),
+    )
+    .await;
+    assert_eq!(c.0, StatusCode::NO_CONTENT);
+    assert!(kepler_payments_service::reliability::claim(&runtime, p)
+        .await
+        .unwrap()
+        .is_none());
+    sqlx::query("UPDATE kepler_payments.outbox_delivery SET available_at=clock_timestamp()-interval '1 second' WHERE tenant_id=$1 AND event_id=$2").bind(a).bind(d.id).execute(&admin).await.unwrap();
+    let last = kepler_payments_service::reliability::claim(&runtime, p)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(last.attempts, 3);
+    assert_eq!(last.id, d.id);
+    kepler_payments_service::reliability::finish(&runtime, p, last.id, last.lease_id, true)
+        .await
+        .unwrap();
+    kepler_payments_service::reliability::finish(&runtime, p, last.id, last.lease_id, true)
+        .await
+        .unwrap();
+    assert!(kepler_payments_service::reliability::claim(&runtime, p)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(
+        sqlx::query("DELETE FROM kepler_payments.outbox_events WHERE tenant_id=$1 AND id=$2")
+            .bind(a)
+            .bind(d.id)
+            .execute(&admin)
+            .await
+            .is_err()
+    );
+    assert!(sqlx::query(
+        "UPDATE kepler_payments.outbox_events SET payload='{}'::jsonb WHERE tenant_id=$1 AND id=$2"
+    )
+    .bind(a)
+    .bind(d.id)
+    .execute(&admin)
+    .await
+    .is_err());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM kepler_payments.outbox_delivery")
+            .fetch_one(&runtime)
+            .await
+            .unwrap(),
+        0
+    );
 }

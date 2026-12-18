@@ -1,0 +1,11 @@
+/target/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.log
+/secrets/
+/backups/
+.DS_Store

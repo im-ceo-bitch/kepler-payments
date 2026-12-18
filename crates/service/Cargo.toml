@@ -1,0 +1,49 @@
+[package]
+name = "kepler-payments-service"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+default-run = "kepler-payments"
+
+[dependencies]
+kepler-payments-domain = { path = "../domain" }
+kepler-payments-protocol = { path = "../protocol" }
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+axum.workspace = true
+tokio.workspace = true
+sqlx.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+rand.workspace = true
+hex.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+tower.workspace = true
+
+[[bin]]
+name = "kepler-payments"
+path = "src/main.rs"
+
+[[bin]]
+name = "kepler-payments-admin"
+path = "src/bin/admin.rs"
+
+[features]
+# Not linked into default service/production container. Separate sandbox operator binary.
+stripe-sandbox = ["dep:kepler-payments-stripe"]
+
+[dependencies.kepler-payments-stripe]
+path = "../stripe"
+optional = true
+
+[[bin]]
+name = "kepler-stripe-sandbox"
+path = "src/bin/stripe_sandbox.rs"
+required-features = ["stripe-sandbox"]

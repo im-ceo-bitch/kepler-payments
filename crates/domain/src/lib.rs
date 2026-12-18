@@ -1,0 +1,311 @@
+//! Financial domain types. No provider execution or settlement.
+pub mod ledger;
+pub mod lifecycle;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::fmt;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Currency {
+    Usd,
+    Uzs,
+    Sar,
+    Eur,
+    Gbp,
+    Aed,
+    Kzt,
+    Try,
+    Idr,
+    Myr,
+    Bdt,
+    Jpy,
+    Kwd,
+}
+impl Currency {
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Usd => "USD",
+            Self::Uzs => "UZS",
+            Self::Sar => "SAR",
+            Self::Eur => "EUR",
+            Self::Gbp => "GBP",
+            Self::Aed => "AED",
+            Self::Kzt => "KZT",
+            Self::Try => "TRY",
+            Self::Idr => "IDR",
+            Self::Myr => "MYR",
+            Self::Bdt => "BDT",
+            Self::Jpy => "JPY",
+            Self::Kwd => "KWD",
+        }
+    }
+    pub const fn exponent(self) -> u8 {
+        match self {
+            Self::Jpy => 0,
+            Self::Kwd => 3,
+            _ => 2,
+        }
+    }
+}
+
+/// Signed database representation, nonnegative domain invariant.
+/// JSON uses canonical strings, avoiding IEEE-754 loss in clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MinorUnits(i64);
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum MoneyError {
+    #[error("amount must be a canonical nonnegative integer within i64 range")]
+    Invalid,
+    #[error("amount overflow")]
+    Overflow,
+    #[error("currency mismatch")]
+    CurrencyMismatch,
+}
+impl MinorUnits {
+    pub fn new(value: i64) -> Result<Self, MoneyError> {
+        if value < 0 {
+            Err(MoneyError::Invalid)
+        } else {
+            Ok(Self(value))
+        }
+    }
+    pub const fn get(self) -> i64 {
+        self.0
+    }
+    pub fn parse(value: &str) -> Result<Self, MoneyError> {
+        if value.is_empty()
+            || value.len() > 19
+            || (value.len() > 1 && value.starts_with('0'))
+            || !value.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(MoneyError::Invalid);
+        }
+        Self::new(value.parse().map_err(|_| MoneyError::Invalid)?)
+    }
+    pub fn checked_add(self, other: Self) -> Result<Self, MoneyError> {
+        self.0
+            .checked_add(other.0)
+            .map(Self)
+            .ok_or(MoneyError::Overflow)
+    }
+}
+impl Serialize for MinorUnits {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0.to_string())
+    }
+}
+impl<'de> Deserialize<'de> for MinorUnits {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Self::parse(&value).map_err(serde::de::Error::custom)
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Money {
+    pub amount_minor: MinorUnits,
+    pub currency: Currency,
+}
+impl Money {
+    pub fn checked_add(self, rhs: Self) -> Result<Self, MoneyError> {
+        if self.currency != rhs.currency {
+            return Err(MoneyError::CurrencyMismatch);
+        }
+        Ok(Self {
+            currency: self.currency,
+            amount_minor: self.amount_minor.checked_add(rhs.amount_minor)?,
+        })
+    }
+}
+
+/// References are opaque, externally owned UUIDs. No booking data is copied.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateIntent {
+    pub booking_id: Uuid,
+    pub money: Money,
+}
+impl CreateIntent {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.booking_id.is_nil() {
+            return Err("booking_id must not be nil");
+        }
+        if self.money.amount_minor.get() == 0 {
+            return Err("amount must be positive");
+        }
+        Ok(())
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum IntentStatus {
+    Draft,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Intent {
+    pub id: Uuid,
+    pub booking_id: Uuid,
+    pub money: Money,
+    pub status: IntentStatus,
+    pub created_at: DateTime<Utc>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    IntentReader,
+    IntentWriter,
+    LedgerReader,
+    LedgerWriter,
+    PaymentReader,
+    PaymentOperator,
+    PaymentExecutor,
+}
+impl Role {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "intent_reader" => Some(Self::IntentReader),
+            "intent_writer" => Some(Self::IntentWriter),
+            "ledger_reader" => Some(Self::LedgerReader),
+            "ledger_writer" => Some(Self::LedgerWriter),
+            "payment_reader" => Some(Self::PaymentReader),
+            "payment_operator" => Some(Self::PaymentOperator),
+            "payment_executor" => Some(Self::PaymentExecutor),
+            _ => None,
+        }
+    }
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::IntentReader => "intent_reader",
+            Self::IntentWriter => "intent_writer",
+            Self::LedgerReader => "ledger_reader",
+            Self::LedgerWriter => "ledger_writer",
+            Self::PaymentReader => "payment_reader",
+            Self::PaymentOperator => "payment_operator",
+            Self::PaymentExecutor => "payment_executor",
+        }
+    }
+    pub const fn can_write(self) -> bool {
+        matches!(self, Self::IntentWriter)
+    }
+    pub const fn can_read_intent(self) -> bool {
+        matches!(self, Self::IntentReader | Self::IntentWriter)
+    }
+    pub const fn can_read_ledger(self) -> bool {
+        matches!(self, Self::LedgerReader | Self::LedgerWriter)
+    }
+    pub const fn can_write_ledger(self) -> bool {
+        matches!(self, Self::LedgerWriter)
+    }
+    pub const fn can_read_lifecycle(self) -> bool {
+        matches!(
+            self,
+            Self::PaymentReader | Self::PaymentOperator | Self::PaymentExecutor
+        )
+    }
+    pub const fn can_command_payment(self) -> bool {
+        matches!(self, Self::PaymentOperator)
+    }
+    pub const fn can_execute_payment(self) -> bool {
+        matches!(self, Self::PaymentExecutor)
+    }
+    pub fn capabilities(self) -> Vec<&'static str> {
+        match self {
+            Self::IntentReader => vec!["payment_intents.draft.read"],
+            Self::IntentWriter => {
+                vec!["payment_intents.draft.read", "payment_intents.draft.create"]
+            }
+            Self::LedgerReader => vec!["ledger.read"],
+            Self::LedgerWriter => vec![
+                "ledger.read",
+                "ledger.accounts.create",
+                "ledger.journals.post",
+            ],
+            Self::PaymentReader => vec!["payment_lifecycle.read", "providers.read"],
+            Self::PaymentOperator => vec![
+                "payment_lifecycle.read",
+                "payment_lifecycle.command",
+                "providers.read",
+            ],
+            Self::PaymentExecutor => vec!["payment_lifecycle.read", "providers.read"],
+        }
+    }
+}
+impl fmt::Display for Role {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+pub fn valid_idempotency_key(key: &str) -> bool {
+    (1..=128).contains(&key.len())
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    #[test]
+    fn rejects_invalid_money() {
+        for invalid in [
+            "",
+            "01",
+            "-1",
+            "+1",
+            "1.0",
+            "1e3",
+            "9223372036854775808",
+            " 1",
+            "١",
+        ] {
+            assert!(MinorUnits::parse(invalid).is_err(), "{invalid}");
+        }
+        assert!(serde_json::from_str::<MinorUnits>("12").is_err());
+        assert_eq!(
+            MinorUnits::parse("9223372036854775807").unwrap().get(),
+            i64::MAX
+        );
+    }
+    #[test]
+    fn overflow_and_currency_mismatch() {
+        assert_eq!(
+            MinorUnits::new(i64::MAX)
+                .unwrap()
+                .checked_add(MinorUnits::new(1).unwrap()),
+            Err(MoneyError::Overflow)
+        );
+        let usd = Money {
+            amount_minor: MinorUnits::new(1).unwrap(),
+            currency: Currency::Usd,
+        };
+        assert_eq!(
+            usd.checked_add(Money {
+                currency: Currency::Sar,
+                ..usd
+            }),
+            Err(MoneyError::CurrencyMismatch)
+        );
+    }
+    #[test]
+    fn idempotency_key_validation() {
+        assert!(valid_idempotency_key("booking:123_a.b-"));
+        assert!(!valid_idempotency_key(""));
+        assert!(!valid_idempotency_key("a b"));
+        assert!(!valid_idempotency_key(&"x".repeat(129)));
+    }
+    proptest! {
+        #[test]
+        fn minor_units_roundtrip(value in 0i64..=i64::MAX) {
+            let amount = MinorUnits::new(value).unwrap();
+            let encoded = serde_json::to_string(&amount).unwrap();
+            prop_assert_eq!(serde_json::from_str::<MinorUnits>(&encoded).unwrap(), amount);
+        }
+        #[test]
+        fn addition_matches_checked_integer(a in 0i64..=i64::MAX, b in 0i64..=i64::MAX) {
+            let result = MinorUnits::new(a).unwrap().checked_add(MinorUnits::new(b).unwrap());
+            prop_assert_eq!(result.ok().map(MinorUnits::get), a.checked_add(b));
+        }
+    }
+}

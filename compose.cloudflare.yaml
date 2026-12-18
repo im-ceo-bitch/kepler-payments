@@ -1,0 +1,39 @@
+name: kepler-payments-edge
+services:
+  payments:
+    image: ${KEPLER_PAYMENTS_IMAGE:?set verified release image digest}
+    environment:
+      KEPLER_ENV: ${KEPLER_ENV:?set staging or production}
+      KEPLER_EDGE_DEPLOYMENT: "1"
+      KEPLER_BIND: 0.0.0.0:8080
+      DATABASE_URL_FILE: /run/secrets/payments_db_url
+      KEPLER_DB_CA_FILE: /run/secrets/db_ca
+    secrets:
+      - payments_db_url
+      - db_ca
+    networks: [origin, db_egress]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+  cloudflared:
+    image: ${CLOUDFLARED_IMAGE:?set verified cloudflared image digest (2025.4.0 or later)}
+    command: [tunnel, --no-autoupdate, run, --token-file, /run/secrets/tunnel_token]
+    secrets: [tunnel_token]
+    networks: [origin, tunnel_egress]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+networks:
+  origin:
+    internal: true
+  db_egress: {}
+  tunnel_egress: {}
+secrets:
+  payments_db_url:
+    file: ${KEPLER_DB_SECRET_PATH:?absolute path to runtime PostgreSQL URL file}
+  db_ca:
+    file: ${KEPLER_DB_CA_PATH:?absolute path to PostgreSQL CA certificate}
+  tunnel_token:
+    file: ${CLOUDFLARE_TUNNEL_SECRET_PATH:?absolute path to tunnel token file}

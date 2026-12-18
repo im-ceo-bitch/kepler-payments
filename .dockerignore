@@ -1,0 +1,10 @@
+.git
+.github
+target
+.env*
+secrets
+backups
+*.pem
+*.key
+*.p12
+*.log

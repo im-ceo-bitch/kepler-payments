@@ -1,0 +1,1434 @@
+openapi: 3.1.0
+info:
+  title: Kepler Payments Foundation, Ledger, Lifecycle & Provider Registry API
+  version: 0.1.0
+  description: Private v1 API. Immutable draft descriptors, append-only accounting journals, durable payment lifecycle
+    commands. No actual movement of money. Cloudflare Access service authentication at ingress and independent serviceBearer
+    at origin. No external provider outcome endpoint. Optional offline Stripe sandbox executor is separate from this API;
+    no live adapters or HTTP provider execution endpoint. Bound follow-up commands are validated against the registered capabilities.
+servers:
+- url: http://127.0.0.1:8080
+  description: Local development only; staging/production use private HTTPS ingress.
+security:
+- serviceBearer: []
+paths:
+  /health/live:
+    get:
+      operationId: liveness
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          $ref: '#/components/responses/Health'
+        '400':
+          $ref: '#/components/responses/Error'
+  /health/ready:
+    get:
+      operationId: readiness
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          $ref: '#/components/responses/Health'
+        '400':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/context:
+    get:
+      operationId: getServiceContext
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Authenticated tenant and actual capabilities
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceContext'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/payment-intents:
+    post:
+      operationId: createDraftPaymentIntent
+      description: Requires intent_writer. Idempotency is scoped to tenant and operation. Same key with changed
+        validated payload returns 409. No authorization or capture.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[A-Za-z0-9_.:-]+$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateIntent'
+            example:
+              booking_id: 22222222-2222-4222-8222-222222222222
+              money:
+                amount_minor: '150000'
+                currency: USD
+      responses:
+        '201':
+          description: Draft committed for the first time
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Intent'
+        '200':
+          description: Original immutable draft returned on replay
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Intent'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/payment-intents/{id}:
+    get:
+      operationId: getDraftPaymentIntent
+      description: Requires intent_reader or intent_writer. Foreign tenant IDs return 404. This is the immutable
+        original draft descriptor; use the lifecycle endpoint with a dedicated credential for current payment state.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Draft found in current tenant
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Intent'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+  /v1/ledger/accounts:
+    get:
+      operationId: listLedgerAccounts
+      description: List accounts in UUID order. Requires ledger_reader or ledger_writer.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: after
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: Return up to 100 records sorted by UUID greater than this cursor; no cross-page snapshot guarantee.
+      responses:
+        '200':
+          description: Ledger data
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/LedgerAccount'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: createLedgerAccount
+      description: Create one immutable account definition (unique code and currency per tenant). Requires ledger_writer.
+        Retry uncertain responses only with original key and identical request. Conflicting business identifier
+        or key returns 409. No funds movement.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[A-Za-z0-9_.:-]+$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LedgerCreateAccount'
+      responses:
+        '201':
+          description: Committed record
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerAccount'
+        '200':
+          description: Original immutable record on replay
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerAccount'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+  /v1/ledger/accounts/{id}:
+    get:
+      operationId: getLedgerAccount
+      description: Read an account. Requires ledger_reader or ledger_writer.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: Ledger data
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerAccount'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+  /v1/ledger/accounts/{id}/balance:
+    get:
+      operationId: getLedgerBalance
+      description: Compute exact accounting balance. Requires ledger_reader or ledger_writer.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: Ledger data
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerBalance'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+  /v1/ledger/journals:
+    get:
+      operationId: listLedgerJournals
+      description: List journals and lines in UUID order. Requires ledger_reader or ledger_writer.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: after
+        in: query
+        required: false
+        schema:
+          type: string
+          format: uuid
+        description: Return up to 100 records sorted by UUID greater than this cursor; no cross-page snapshot guarantee.
+      responses:
+        '200':
+          description: Ledger data
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/LedgerJournal'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+    post:
+      operationId: postLedgerJournal
+      description: Post balanced journal atomically. A source event may be recorded only once per tenant; a reversal
+        is full, exact and unique. Requires ledger_writer. Retry uncertain responses only with original key and
+        identical request. Conflicting business identifier or key returns 409. No funds movement.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[A-Za-z0-9_.:-]+$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LedgerPostJournal'
+      responses:
+        '201':
+          description: Committed record
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerJournal'
+        '200':
+          description: Original immutable record on replay
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerJournal'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+  /v1/ledger/journals/{id}:
+    get:
+      operationId: getLedgerJournal
+      description: Read journal and lines. Requires ledger_reader or ledger_writer.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: Ledger data
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerJournal'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+  /v1/ledger/trial-balance:
+    get:
+      operationId: getLedgerTrialBalance
+      description: Compute total debit and credit turnover by currency; only currencies with postings are returned.
+        Requires ledger_reader or ledger_writer.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Ledger data
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/LedgerTrialBalance'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+  /v1/payment-intents/{id}/lifecycle:
+    get:
+      operationId: getPaymentLifecycle
+      description: Requires payment_reader, payment_operator or payment_executor. Current authoritative orchestration
+        state; no provider balance guarantee.
+      parameters:
+      - &id001
+        $ref: '#/components/parameters/CorrelationId'
+      - &id002
+        name: id
+        in: path
+        required: true
+        schema: &id009
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Current lifecycle snapshot
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentLifecycle'
+        '400': &id003
+          $ref: '#/components/responses/Error'
+        '401': &id004
+          $ref: '#/components/responses/Unauthorized'
+        '403': &id005
+          $ref: '#/components/responses/Error'
+        '404': &id006
+          $ref: '#/components/responses/Error'
+        '503': &id007
+          $ref: '#/components/responses/Error'
+  /v1/payment-intents/{id}/lifecycle/history:
+    get:
+      operationId: listPaymentLifecycleHistory
+      description: Same roles as getPaymentLifecycle. Cursor after is exclusive; use last returned sequence.
+      parameters:
+      - *id001
+      - *id002
+      - name: after
+        in: query
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+          default: 0
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 50
+      responses:
+        '200':
+          description: Ordered immutable event page
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PaymentLifecycleEvent'
+                maxItems: 100
+        '400': *id003
+        '401': *id004
+        '403': *id005
+        '404': *id006
+        '503': *id007
+  /v1/payment-intents/{id}/lifecycle/commands:
+    post:
+      operationId: submitPaymentCommand
+      description: Requires payment_operator. Keys scoped to tenant and intent across command kinds. 202 means durable
+        acceptance, not bank success; no automatic dispatch. Draft cancellation is local and does not move money.
+        Replay is the original snapshot, not current status. Read current lifecycle after a timeout. Registered follow-up commands must match
+        the route capability; an unsupported operation is rejected before queueing (400), a disabled route is a state conflict (409).
+      parameters:
+      - *id001
+      - *id002
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[A-Za-z0-9_.:-]+$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentCommand'
+            examples:
+              authorize:
+                value:
+                  kind: authorize
+              capture:
+                value:
+                  kind: capture
+                  money:
+                    amount_minor: '60000'
+                    currency: USD
+              cancel:
+                value:
+                  kind: cancel
+      responses:
+        '202':
+          description: Durably accepted command
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentLifecycle'
+        '200':
+          description: Exact original committed command snapshot
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentLifecycle'
+        '400': *id003
+        '401': *id004
+        '403': *id005
+        '404': *id006
+        '503': *id007
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+  /v1/providers:
+    get:
+      operationId: listProviderRoutes
+      description: Requires payment_reader, payment_operator or payment_executor. Tenant-scoped capability declarations,
+        not live availability. Ordered by UUID, exclusive after cursor. No credentials or account reference.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: after
+        in: query
+        schema:
+          type: string
+          format: uuid
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 2
+          default: 2
+      responses:
+        '200':
+          description: Configured routes (may be empty)
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 2
+                items:
+                  $ref: '#/components/schemas/ProviderView'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+components:
+  securitySchemes:
+    serviceBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: kp_<uuid>.<256-bit hex secret>
+  parameters:
+    CorrelationId:
+      name: X-Correlation-ID
+      in: header
+      required: false
+      schema:
+        type: string
+        format: uuid
+        not:
+          const: 00000000-0000-0000-0000-000000000000
+  headers:
+    RequestId:
+      description: Server-generated unique request ID
+      schema:
+        type: string
+        format: uuid
+    CorrelationId:
+      description: Valid caller-provided correlation ID or server request ID
+      schema:
+        type: string
+        format: uuid
+  responses:
+    Health:
+      description: Healthy
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestId'
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/json:
+          schema:
+            type: object
+            required:
+            - status
+            additionalProperties: false
+            properties:
+              status:
+                type: string
+                const: ok
+    Error:
+      description: Request rejected or temporarily unavailable; never signifies a successful payment
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestId'
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Missing, invalid, expired or revoked credential
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+            const: Bearer
+        X-Request-ID:
+          $ref: '#/components/headers/RequestId'
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Money:
+      type: object
+      additionalProperties: false
+      required:
+      - amount_minor
+      - currency
+      properties:
+        amount_minor:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+          description: Positive minor units, canonical decimal string, maximum 9223372036854775807. Server enforces
+            signed 64-bit bound.
+          example: '150000'
+        currency: &id008
+          type: string
+          enum:
+          - USD
+          - UZS
+          - SAR
+          - EUR
+          - GBP
+          - AED
+          - KZT
+          - TRY
+          - IDR
+          - MYR
+          - BDT
+          - JPY
+          - KWD
+    CreateIntent:
+      type: object
+      additionalProperties: false
+      required:
+      - booking_id
+      - money
+      properties:
+        booking_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        money:
+          $ref: '#/components/schemas/Money'
+    Intent:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - booking_id
+      - money
+      - status
+      - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        booking_id:
+          type: string
+          format: uuid
+        money:
+          $ref: '#/components/schemas/Money'
+        status:
+          type: string
+          const: draft
+        created_at:
+          type: string
+          format: date-time
+    ServiceContext:
+      type: object
+      additionalProperties: false
+      required:
+      - tenant_id
+      - role
+      - api_version
+      - capabilities
+      - money_movement_enabled
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+        role:
+          type: string
+          enum:
+          - intent_reader
+          - intent_writer
+          - ledger_reader
+          - ledger_writer
+          - payment_reader
+          - payment_operator
+          - payment_executor
+        api_version:
+          type: string
+          const: v1
+        capabilities:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            enum:
+            - payment_intents.draft.read
+            - payment_intents.draft.create
+            - ledger.read
+            - ledger.accounts.create
+            - ledger.journals.post
+            - payment_lifecycle.read
+            - payment_lifecycle.command
+            - providers.read
+        money_movement_enabled:
+          type: boolean
+          const: false
+    Error:
+      type: object
+      additionalProperties: false
+      required:
+      - error
+      - correlation_id
+      - request_id
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required:
+          - code
+          - message
+          properties:
+            code:
+              type: string
+              enum:
+              - invalid_request
+              - invalid_correlation_id
+              - invalid_idempotency_key
+              - invalid_body
+              - invalid_id
+              - unauthorized
+              - forbidden
+              - not_found
+              - method_not_allowed
+              - idempotency_conflict
+              - temporarily_unavailable
+              - payment_state_conflict
+            message:
+              type: string
+        correlation_id:
+          type: string
+          format: uuid
+        request_id:
+          type: string
+          format: uuid
+    LedgerCreateAccount:
+      type: object
+      additionalProperties: false
+      required:
+      - code
+      - class
+      - currency
+      properties:
+        code:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: ^[A-Za-z0-9_.:-]+$
+        class:
+          type: string
+          enum:
+          - asset
+          - liability
+          - equity
+          - revenue
+          - expense
+        currency:
+          type: string
+          enum:
+          - USD
+          - UZS
+          - SAR
+          - EUR
+          - GBP
+          - AED
+          - KZT
+          - TRY
+          - IDR
+          - MYR
+          - BDT
+          - JPY
+          - KWD
+        counterparty_id:
+          oneOf:
+          - type: string
+            format: uuid
+            not:
+              const: 00000000-0000-0000-0000-000000000000
+          - type: 'null'
+    LedgerAuditStamp:
+      type: object
+      additionalProperties: false
+      required:
+      - actor_id
+      - correlation_id
+      - request_id
+      - created_at
+      properties:
+        actor_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        correlation_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        request_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        created_at:
+          type: string
+          format: date-time
+    LedgerAccount:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - definition
+      - audit
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        definition:
+          $ref: '#/components/schemas/LedgerCreateAccount'
+        audit:
+          $ref: '#/components/schemas/LedgerAuditStamp'
+    LedgerLine:
+      type: object
+      additionalProperties: false
+      required:
+      - account_id
+      - side
+      - amount_minor
+      properties:
+        account_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        side:
+          type: string
+          enum:
+          - debit
+          - credit
+        amount_minor:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+          description: Positive minor units, canonical decimal string, maximum 9223372036854775807. Server enforces
+            signed 64-bit bound.
+          example: '150000'
+    LedgerPostJournal:
+      type: object
+      additionalProperties: false
+      required:
+      - currency
+      - source_system
+      - source_event_id
+      - lines
+      properties:
+        currency:
+          type: string
+          enum:
+          - USD
+          - UZS
+          - SAR
+          - EUR
+          - GBP
+          - AED
+          - KZT
+          - TRY
+          - IDR
+          - MYR
+          - BDT
+          - JPY
+          - KWD
+        source_system:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: ^[A-Za-z0-9_.:-]+$
+        source_event_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[A-Za-z0-9_.:-]+$
+        reference_id:
+          oneOf:
+          - type: string
+            format: uuid
+            not:
+              const: 00000000-0000-0000-0000-000000000000
+          - type: 'null'
+        reversal_of:
+          oneOf:
+          - type: string
+            format: uuid
+            not:
+              const: 00000000-0000-0000-0000-000000000000
+          - type: 'null'
+        lines:
+          type: array
+          minItems: 2
+          maxItems: 64
+          items:
+            $ref: '#/components/schemas/LedgerLine'
+          description: Distinct accounts, one currency, positive minor units; total debits equal total credits.
+            For reversal, exact inverse of original lines.
+    LedgerJournal:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - posting
+      - audit
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        posting:
+          $ref: '#/components/schemas/LedgerPostJournal'
+        audit:
+          $ref: '#/components/schemas/LedgerAuditStamp'
+    LedgerBalance:
+      type: object
+      additionalProperties: false
+      required:
+      - account_id
+      - currency
+      - normal_side
+      - debit_minor
+      - credit_minor
+      - net_minor
+      properties:
+        account_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        currency:
+          type: string
+          enum:
+          - USD
+          - UZS
+          - SAR
+          - EUR
+          - GBP
+          - AED
+          - KZT
+          - TRY
+          - IDR
+          - MYR
+          - BDT
+          - JPY
+          - KWD
+        normal_side:
+          type: string
+          enum:
+          - debit
+          - credit
+        debit_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+        credit_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+        net_minor:
+          type: string
+          pattern: ^(0|-?[1-9][0-9]*)$
+          description: Debit minus credit for assets/expenses, credit minus debit otherwise. Book balance, not funds
+            available.
+    LedgerTrialBalance:
+      type: object
+      additionalProperties: false
+      required:
+      - currency
+      - debit_minor
+      - credit_minor
+      - balanced
+      properties:
+        currency:
+          type: string
+          enum:
+          - USD
+          - UZS
+          - SAR
+          - EUR
+          - GBP
+          - AED
+          - KZT
+          - TRY
+          - IDR
+          - MYR
+          - BDT
+          - JPY
+          - KWD
+        debit_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+        credit_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+        balanced:
+          type: boolean
+    LifecycleOperationMoney:
+      type: object
+      additionalProperties: false
+      required:
+      - amount_minor
+      - currency
+      properties:
+        amount_minor: &id011
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+          description: Nonnegative canonical minor units; Rust enforces i64 range.
+        currency: *id008
+    LifecycleOperation:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - kind
+      - money
+      - phase
+      - provider_route
+      - provider_operation_id
+      properties:
+        id: *id009
+        kind:
+          type: string
+          enum:
+          - authorize
+          - capture
+          - cancel
+        money:
+          $ref: '#/components/schemas/LifecycleOperationMoney'
+        phase:
+          type: string
+          enum:
+          - queued
+          - in_flight
+          - requires_action
+          - unknown
+          - succeeded
+          - failed
+        provider_route: &id010
+          type:
+          - string
+          - 'null'
+          minLength: 1
+          maxLength: 128
+          pattern: ^[A-Za-z0-9_.:-]+$
+        provider_operation_id: *id010
+    PaymentLifecycle:
+      type: object
+      additionalProperties: false
+      required:
+      - intent_id
+      - revision
+      - money
+      - status
+      - authorized_minor
+      - captured_minor
+      - released_minor
+      - last_operation
+      - authorization_provider_id
+      properties:
+        intent_id: *id009
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+        money:
+          $ref: '#/components/schemas/Money'
+        status:
+          type: string
+          enum:
+          - draft
+          - awaiting_authorization
+          - requires_action
+          - authorized
+          - partially_captured
+          - captured
+          - declined
+          - expired
+          - canceled
+          - partially_captured_closed
+          - capture_pending
+          - cancel_pending
+          - unknown
+        authorized_minor: *id011
+        captured_minor: *id011
+        released_minor: *id011
+        last_operation:
+          oneOf:
+          - $ref: '#/components/schemas/LifecycleOperation'
+          - type: 'null'
+        authorization_provider_id: *id010
+    PaymentCommand:
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        properties:
+          kind:
+            const: authorize
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - money
+        properties:
+          kind:
+            const: capture
+          money:
+            $ref: '#/components/schemas/Money'
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        properties:
+          kind:
+            const: cancel
+    PaymentLifecycleEvent:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - sequence
+      - operation_id
+      - event_type
+      - actor_id
+      - correlation_id
+      - request_id
+      - created_at
+      - snapshot
+      properties:
+        id: *id009
+        sequence:
+          type: integer
+          format: int64
+          minimum: 1
+        operation_id: *id009
+        event_type:
+          type: string
+          enum:
+          - command
+          - dispatch_claimed
+          - outcome_unknown
+          - provider_evidence
+        actor_id: *id009
+        correlation_id: *id009
+        request_id: *id009
+        created_at:
+          type: string
+          format: date-time
+        snapshot:
+          $ref: '#/components/schemas/PaymentLifecycle'
+    ProviderCapability:
+      type: object
+      additionalProperties: false
+      required:
+      - action
+      - method
+      - currency
+      - minimum
+      - maximum
+      - partial
+      - lookup
+      properties:
+        action:
+          type: string
+          enum:
+          - authorize
+          - capture
+          - cancel
+          - refund
+          - payout
+          - dispute_read
+          - settlement_report
+        method:
+          type: string
+          enum:
+          - card
+          - uzcard
+          - humo
+          - apple_pay
+          - google_pay
+          - bank_transfer
+        currency: *id008
+        minimum: &id012
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+          description: Positive canonical minor units; server checks i64 bound.
+        maximum: *id012
+        partial:
+          type: boolean
+        lookup:
+          type: boolean
+    ProviderManifest:
+      type: object
+      additionalProperties: false
+      required:
+      - protocol_version
+      - adapter
+      - environment
+      - capabilities
+      properties:
+        protocol_version:
+          type: integer
+          const: 1
+        adapter:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+        environment:
+          type: string
+          enum:
+          - sandbox
+          - live
+        capabilities:
+          type: array
+          minItems: 1
+          maxItems: 256
+          items:
+            $ref: '#/components/schemas/ProviderCapability'
+    ProviderView:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - manifest
+      - disabled
+      - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        manifest:
+          $ref: '#/components/schemas/ProviderManifest'
+        disabled:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time

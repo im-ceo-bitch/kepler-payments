@@ -364,3 +364,60 @@ pub(crate) async fn measure(
     tx.commit().await?;
     Ok(())
 }
+
+/// Read-only checkout preview. Uses the same evaluation and safety gates as `plan`.
+/// The result is not a route reservation and must never be used as a dispatch permit.
+pub(crate) async fn checkout_methods(
+    tx: &mut Transaction<'_, Postgres>,
+    tenant: Uuid,
+    request: &kepler_payments_protocol::checkout::CreateSession,
+    money: Money,
+    now: DateTime<Utc>,
+) -> Result<Vec<Method>, StoreError> {
+    let env = environment()?;
+    let routes = sqlx::query_as::<_, providers::RegisteredRoute>("SELECT id,tenant_id,account_ref,manifest,created_at,disabled_at FROM kepler_payments.provider_routes WHERE tenant_id=$1 ORDER BY id LIMIT 129")
+        .bind(tenant).fetch_all(&mut **tx).await?;
+    if routes.len() > MAX_ROUTES {
+        return Err(StoreError::StateConflict);
+    }
+    let mut available = Vec::new();
+    for method in [
+        Method::Card,
+        Method::Uzcard,
+        Method::Humo,
+        Method::ApplePay,
+        Method::GooglePay,
+        Method::BankTransfer,
+    ] {
+        let plan = PlanRequest {
+            country: request.country.clone(),
+            method,
+            require_partial_capture: request.require_partial_capture,
+            max_risk_bps: request.max_risk_bps,
+            exclude_routes: Vec::new(),
+        };
+        let context = EvaluationContext {
+            tenant,
+            request: &plan,
+            money,
+            environment: env,
+            now,
+        };
+        for route in &routes {
+            if route.disabled_at.is_some()
+                || route.manifest.environment != env
+                || route
+                    .manifest
+                    .require(Action::Authorize, method, money, false, true)
+                    .is_err()
+            {
+                continue;
+            }
+            if candidate(tx, route, context).await?.rejection.is_none() {
+                available.push(method);
+                break;
+            }
+        }
+    }
+    Ok(available)
+}

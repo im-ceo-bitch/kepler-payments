@@ -85,6 +85,48 @@ async fn call(
         parts.headers,
     )
 }
+/// Exercise the real SQL-trigger-produced envelopes through HTTP, not a simulated queue.
+async fn drain_all_outbox(admin: &PgPool, app: &Router, tenant: Uuid) -> Vec<Value> {
+    use kepler_payments_protocol::outbox::Delivery;
+    use std::collections::BTreeSet;
+    let expected: BTreeSet<Uuid> = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM kepler_payments.outbox_events WHERE tenant_id=$1",
+    )
+    .bind(tenant)
+    .fetch_all(admin)
+    .await
+    .unwrap()
+    .into_iter()
+    .collect();
+    assert!(!expected.is_empty());
+    let (_, token) = credential(admin, tenant, "event_consumer").await;
+    let mut received = BTreeSet::new();
+    let mut envelopes = Vec::new();
+    for _ in 0..expected.len() {
+        let (status, body, _) =
+            call(app, "POST", "/v1/outbox/claim", Some(&token), None, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let event: Delivery = serde_json::from_value(body.clone()).unwrap();
+        envelopes.push(body);
+        event.validate(tenant).unwrap();
+        assert!(received.insert(event.id));
+        let (status, body, _) = call(
+            app,
+            "POST",
+            &format!("/v1/outbox/{}/complete", event.id),
+            Some(&token),
+            None,
+            Some(json!({"lease_id":event.lease_id,"outcome":"acknowledge"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+    assert_eq!(received, expected);
+    let (status, body, _) = call(app, "POST", "/v1/outbox/claim", Some(&token), None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.is_null());
+    envelopes
+}
 #[tokio::test]
 async fn foundation_contract_and_concurrency() {
     let admin = pool("ADMIN_DATABASE_URL").await;
@@ -1793,6 +1835,7 @@ async fn adapter_claim_prevents_redispatch_and_disabled_route_can_reconcile() {
         match &delivery.payload {
             Payload::Draft(_) => drafts += 1,
             Payload::Lifecycle(l) => revisions.push(l.revision),
+            _ => panic!("unexpected event for isolated lifecycle fixture"),
         }
         let wire = serde_json::to_string(&delivery).unwrap();
         assert!(!wire.contains("fixture-auth-1"));
@@ -1847,200 +1890,70 @@ async fn stripe_account_cannot_be_reused_and_executor_is_tenant_bound() {
 #[cfg(feature = "stripe-sandbox")]
 #[test]
 fn stripe_operator_fails_closed_for_production() {
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_kepler-stripe-sandbox"))
-        .env("KEPLER_ENV", "production")
-        .args([
+    for args in [
+        vec![
             "route-json",
-            &Uuid::new_v4().to_string(),
-            &Uuid::new_v4().to_string(),
+            "11111111-1111-4111-8111-111111111111",
+            "22222222-2222-4222-8222-222222222222",
             "acct_fixture",
-        ])
-        .output()
-        .unwrap();
-    assert!(!result.status.success());
-    assert!(result.stdout.is_empty());
+        ],
+        vec!["preflight", "11111111-1111-4111-8111-111111111111"],
+        vec!["recover", "11111111-1111-4111-8111-111111111111"],
+        vec!["serve-webhooks", "11111111-1111-4111-8111-111111111111"],
+    ] {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_kepler-stripe-sandbox"))
+            .env("KEPLER_ENV", "production")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+    }
 }
 
-// Real Stripe sandbox, explicitly opt-in. Requires fresh dedicated account and *_test database.
-// No synthetic upstream success. Credentials must come from the operator's secret store.
-// The ignored test is not part of offline CI and cannot be counted as a passed bank integration.
 #[cfg(feature = "stripe-sandbox")]
 #[tokio::test]
-#[ignore = "requires explicit Stripe test credentials, account and network access"]
-async fn stripe_provider_sandbox_end_to_end() {
-    use kepler_payments_domain::lifecycle::Status;
-    use kepler_payments_protocol::{
-        AdapterError, AdapterFuture, ErrorCode, InstrumentRef, Method, Observation, PaymentAdapter,
-        Request, Route, VerifiedEvent,
-    };
-    use kepler_payments_service::{
-        adapter_engine::{self, Execution},
-        config,
-        lifecycle::Trace,
-        providers,
-    };
-    use kepler_payments_stripe::StripeSandbox;
-    use std::time::Duration;
-
-    // Lose the real first response in the TEST binary only. The adapter actually calls Stripe.
-    struct LoseResponse<'a>(&'a StripeSandbox);
-    impl PaymentAdapter for LoseResponse<'_> {
-        fn route(&self) -> &Route {
-            self.0.route()
-        }
-        fn execute<'a>(&'a self, r: &'a Request) -> AdapterFuture<'a, Observation> {
-            Box::pin(async move {
-                self.0.execute(r).await?;
-                Err(AdapterError {
-                    code: ErrorCode::Timeout,
-                })
-            })
-        }
-        fn lookup<'a>(&'a self, r: &'a Request) -> AdapterFuture<'a, Observation> {
-            self.0.lookup(r)
-        }
-        fn verify_webhook<'a>(
-            &'a self,
-            raw: &'a [u8],
-            headers: &'a [(&'a str, &'a [u8])],
-        ) -> AdapterFuture<'a, VerifiedEvent> {
-            self.0.verify_webhook(raw, headers)
-        }
-    }
+async fn sandbox_preflight_refuses_wrong_role_before_provider_contact() {
     let admin = pool("ADMIN_DATABASE_URL").await;
-    let runtime = pool("DATABASE_URL").await;
-    db::verify_runtime(&runtime).await.unwrap();
-    let app = http::router(runtime.clone());
-    let a = tenant(&admin).await;
-    let (_, writer) = credential(&admin, a, "intent_writer").await;
-    let (_, operator) = credential(&admin, a, "payment_operator").await;
-    let (_, executor) = credential(&admin, a, "payment_executor").await;
-    let p = auth::authenticate(&runtime, &executor).await.unwrap();
-    let account = std::env::var("KEPLER_STRIPE_ACCOUNT_ID")
-        .expect("dedicated Stripe sandbox account id required");
-    let route = kepler_payments_stripe::route(a, Uuid::new_v4(), account).unwrap();
-    let secret = config::secret("KEPLER_STRIPE_SECRET").expect("test credential required");
-    let adapter = StripeSandbox::connect(route.clone(), &secret)
-        .await
-        .unwrap();
-    drop(secret);
-    providers::register(&admin, &route).await.unwrap();
-    configure_routing(&admin, &route, 100).await;
+    let tenant = tenant(&admin).await;
+    let (_, token) = credential(&admin, tenant, "settlement_reader").await;
+    let route = Uuid::new_v4();
+    // No provider secret is passed. Wrong-role refusal must occur first.
+    let db_url = std::env::var("DATABASE_URL").unwrap();
+    let result = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_kepler-stripe-sandbox"))
+            .env_clear()
+            .env("KEPLER_ENV", "test")
+            .env("DATABASE_URL", db_url)
+            .env("KEPLER_EXECUTOR_TOKEN", token)
+            .args(["preflight", &route.to_string()])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("payment_executor credential required")
+    );
+}
 
-    for (index, kind) in ["capture", "cancel"].into_iter().enumerate() {
-        let draft = call(&app,"POST","/v1/payment-intents",Some(&writer),Some(&format!("draft-{index}")),
-            Some(json!({"booking_id":Uuid::new_v4(),"money":{"amount_minor":"2000","currency":"USD"}}))).await;
-        assert_eq!(draft.0, StatusCode::CREATED);
-        let intent = Uuid::parse_str(draft.1["id"].as_str().unwrap()).unwrap();
-        let path = format!("/v1/payment-intents/{intent}/lifecycle/commands");
-        let command = call(
-            &app,
-            "POST",
-            &path,
-            Some(&operator),
-            Some("authorize"),
-            Some(json!({"kind":"authorize"})),
-        )
-        .await;
-        assert_eq!(command.0, StatusCode::ACCEPTED);
-        let operation =
-            Uuid::parse_str(command.1["last_operation"]["id"].as_str().unwrap()).unwrap();
-        let decision = plan_test(&app, intent, &operator, "plan", vec![]).await;
-        let job = Execution {
-            principal: p,
-            intent,
-            operation,
-            method: Method::Card,
-            routing_decision_id: Some(decision.id),
-            trace: Trace {
-                correlation_id: Uuid::new_v4(),
-                request_id: Uuid::new_v4(),
-            },
-        };
-        let pm = Some(
-            kepler_payments_protocol::routing::RoutedInstrument::new(
-                route.id,
-                decision.id,
-                InstrumentRef::new("pm_card_visa".into()).unwrap(),
-            )
-            .unwrap(),
-        );
-        let authorized = if index == 0 {
-            let unknown = adapter_engine::dispatch(&runtime, &LoseResponse(&adapter), job, pm)
-                .await
-                .unwrap();
-            assert_eq!(unknown.status, Status::Unknown);
-            assert!(adapter_engine::dispatch(
-                &runtime,
-                &adapter,
-                job,
-                Some(
-                    kepler_payments_protocol::routing::RoutedInstrument::new(
-                        route.id,
-                        decision.id,
-                        InstrumentRef::new("pm_card_visa".into()).unwrap()
-                    )
-                    .unwrap()
-                )
-            )
-            .await
-            .is_err());
-            // Stripe search is eventually consistent; poll read-only, not a charge retry.
-            let mut current = unknown;
-            for _ in 0..24 {
-                current = adapter_engine::reconcile(&runtime, &adapter, job)
-                    .await
-                    .unwrap();
-                if current.status == Status::Authorized {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
-            current
-        } else {
-            adapter_engine::dispatch(&runtime, &adapter, job, pm)
-                .await
-                .unwrap()
-        };
-        assert_eq!(authorized.status, Status::Authorized);
-        let body = if kind == "capture" {
-            json!({"kind":kind,"money":{"amount_minor":"2000","currency":"USD"}})
-        } else {
-            json!({"kind":kind})
-        };
-        let command = call(&app, "POST", &path, Some(&operator), Some(kind), Some(body)).await;
-        assert_eq!(command.0, StatusCode::ACCEPTED);
-        let operation =
-            Uuid::parse_str(command.1["last_operation"]["id"].as_str().unwrap()).unwrap();
-        let job = Execution {
-            operation,
-            routing_decision_id: None,
-            trace: Trace {
-                correlation_id: Uuid::new_v4(),
-                request_id: Uuid::new_v4(),
-            },
-            ..job
-        };
-        let finished = adapter_engine::dispatch(&runtime, &adapter, job, None)
-            .await
-            .unwrap();
-        assert_eq!(
-            finished.status,
-            if kind == "capture" {
-                Status::Captured
-            } else {
-                Status::Canceled
-            }
-        );
-        assert_eq!(
-            finished.captured_minor.get(),
-            if kind == "capture" { 2000 } else { 0 }
-        );
-        assert_eq!(
-            finished.released_minor.get(),
-            if kind == "cancel" { 2000 } else { 0 }
-        );
-    }
+#[path = "foundation/banking_activation.rs"]
+mod banking_activation;
+
+#[tokio::test]
+async fn booking_to_capture_allocation_and_recovery_local() {
+    banking_activation::local().await;
+}
+
+// Real external API, manual workflow only. The same complete scenario runs
+// against the actual Stripe sandbox adapter; no test result is fabricated.
+#[cfg(feature = "stripe-sandbox")]
+#[tokio::test]
+#[ignore = "requires explicit Stripe test credentials, fresh dedicated account/database and network access"]
+async fn stripe_provider_sandbox_end_to_end() {
+    banking_activation::external().await;
 }
 
 // A synthetic authorization is constructed exclusively in the disposable database;
@@ -3312,6 +3225,7 @@ async fn fx_atomic_recording_and_compensation_with_concurrent_retries() {
 
 #[tokio::test]
 async fn settlement_split_capture_adjustment_and_fenced_batch_lifecycle() {
+    use kepler_payments_domain::settlement::{CaptureAllocation, CaptureEvidencePage};
     use kepler_payments_domain::{
         lifecycle::{OperationKind, Status},
         settlement::{BatchStatus, BatchView, Plan, PlanView},
@@ -3628,6 +3542,43 @@ async fn settlement_split_capture_adjustment_and_fenced_batch_lifecycle() {
         assert_eq!(state.status, expected);
         capture_ids.push(event_id(operation).await);
     }
+    let evidence_path = format!("{path}/funding-evidence");
+    let first_page = call(
+        &app,
+        "GET",
+        &format!("{evidence_path}?limit=1"),
+        Some(&reader),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(first_page.0, StatusCode::OK);
+    let first_page: CaptureEvidencePage = serde_json::from_value(first_page.1).unwrap();
+    assert!(first_page.valid(plan.id, 0, 1));
+    assert_eq!(first_page.entries[0].capture_event_id, capture_ids[0]);
+    assert_eq!(
+        first_page.entries[0].allocation,
+        CaptureAllocation::Unallocated
+    );
+    let after = first_page.next_after.unwrap();
+    let second_page = call(
+        &app,
+        "GET",
+        &format!("{evidence_path}?after={after}&limit=1"),
+        Some(&reader),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(second_page.0, StatusCode::OK);
+    let second_page: CaptureEvidencePage = serde_json::from_value(second_page.1).unwrap();
+    assert!(second_page.valid(plan.id, after, 1));
+    assert_eq!(second_page.entries[0].capture_event_id, capture_ids[1]);
+    assert_eq!(
+        second_page.entries[0].allocation,
+        CaptureAllocation::Unallocated
+    );
+    assert_eq!(second_page.next_after, None);
     let fund2 = json!({"capture_event_id":capture_ids[1]});
     assert_eq!(
         call(
@@ -3704,6 +3655,22 @@ async fn settlement_split_capture_adjustment_and_fenced_batch_lifecycle() {
     )
     .await;
     assert_eq!(second.0, StatusCode::CREATED, "{}", second.1);
+    let posted = call(&app, "GET", &evidence_path, Some(&reader), None, None).await;
+    assert_eq!(posted.0, StatusCode::OK);
+    let posted: CaptureEvidencePage = serde_json::from_value(posted.1).unwrap();
+    assert_eq!(posted.entries.len(), 2);
+    assert!(posted
+        .entries
+        .iter()
+        .all(|e| e.allocation == CaptureAllocation::Allocated));
+    assert_eq!(
+        posted.entries[0].funding_id,
+        first["id"].as_str().unwrap().parse().ok()
+    );
+    assert_eq!(
+        posted.entries[1].funding_id,
+        second.1["id"].as_str().unwrap().parse().ok()
+    );
     let view: PlanView =
         serde_json::from_value(call(&app, "GET", &path, Some(&reader), None, None).await.1)
             .unwrap();
@@ -4093,6 +4060,166 @@ async fn settlement_split_capture_adjustment_and_fenced_batch_lifecycle() {
     let large=call(&app,"POST","/v1/payment-intents",Some(&writer),Some("large-draft"),Some(json!({"booking_id":Uuid::new_v4(),"money":{"amount_minor":i64::MAX.to_string(),"currency":"USD"}}))).await;
     assert_eq!(large.0, StatusCode::CREATED, "{}", large.1);
     let large_intent = large.1["id"].as_str().unwrap();
+
+    // Full refund after supplier payout: use exact gross capture attribution, explicit expense
+    // for paid/non-free amounts, preserve prior payout evidence, and fence further batches.
+    let (_, ro) = credential(&admin, tenant_id, "refund_operator").await;
+    let (_, ra) = credential(&admin, tenant_id, "refund_approver").await;
+    let (_, rr) = credential(&admin, tenant_id, "refund_recorder").await;
+    let loss = call(
+        &app,
+        "POST",
+        "/v1/ledger/accounts",
+        Some(&ledger),
+        Some("return-loss"),
+        Some(
+            json!({"code":"return-loss","class":"expense","currency":"USD","counterparty_id":null}),
+        ),
+    )
+    .await;
+    assert_eq!(loss.0, StatusCode::CREATED);
+    // Restore the prior reserve reclassification before full refund.
+    let restore=call(&app,"POST",&adjust_path,Some(&operator),Some("restore-reserve"),Some(json!({"from_component_id":ids[4],"to_component_id":ids[0],"amount_minor":"10000","evidence_ref":"restore-for-full-return"}))).await;
+    assert_eq!(restore.0, StatusCode::CREATED, "{}", restore.1);
+    let cap_path = format!("/v1/payment-intents/{intent}/return-capacity");
+    let cap = call(&app, "GET", &cap_path, Some(&ro), None, None).await;
+    assert_eq!(cap.0, StatusCode::OK, "{}", cap.1);
+    let shares: Vec<Value> = cap.1["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["captured_minor"] != "0")
+        .map(|x| json!({"component_id":x["component_id"],"amount_minor":x["captured_minor"]}))
+        .collect();
+    let req = json!({"intent_id":intent,"money":{"currency":"USD","amount_minor":"150000"},"shares":shares,"loss_account_id":loss.1["id"],"reason_ref":"full-return","opening_evidence":null});
+    let prepared = call(
+        &app,
+        "POST",
+        "/v1/refunds",
+        Some(&ro),
+        Some("full-refund"),
+        Some(req.clone()),
+    )
+    .await;
+    assert_eq!(prepared.0, StatusCode::CREATED, "{}", prepared.1);
+    assert!(prepared.1["allocations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|x| x["loss_minor"] == "60000"));
+    let mut batch_after = request.clone();
+    batch_after["lines"][0]["amount_minor"] = json!("1");
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            batches,
+            Some(&operator),
+            Some("payout-fenced"),
+            Some(batch_after)
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let rp = format!(
+        "/v1/returns/{}/commands",
+        prepared.1["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &rp,
+            Some(&ra),
+            Some("cancel-full"),
+            Some(json!({"kind":"cancel"}))
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let prepared = call(
+        &app,
+        "POST",
+        "/v1/refunds",
+        Some(&ro),
+        Some("full-refund-retry"),
+        Some(req),
+    )
+    .await;
+    assert_eq!(prepared.0, StatusCode::CREATED, "{}", prepared.1);
+    let rp = format!(
+        "/v1/returns/{}/commands",
+        prepared.1["id"].as_str().unwrap()
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &rp,
+            Some(&ra),
+            Some("approve-full"),
+            Some(json!({"kind":"approve"}))
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &rp,
+            Some(&ro),
+            Some("claim-full"),
+            Some(json!({"kind":"claim"}))
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let payment_ref:String=sqlx::query_scalar("SELECT snapshot->>'authorization_provider_id' FROM kepler_payments.payment_lifecycle_events WHERE tenant_id=$1 AND intent_id=$2 ORDER BY sequence DESC LIMIT 1").bind(tenant_id).bind(intent).fetch_one(&admin).await.unwrap();
+    let observed: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    let evidence = json!({"route_id":route.id,"payment_ref":payment_ref,"external_ref":"fixture-full-return","evidence_ref":"fixture-full-success","money":{"amount_minor":"150000","currency":"USD"},"observed_at":observed});
+    let full = call(
+        &app,
+        "POST",
+        &rp,
+        Some(&rr),
+        Some("confirm-full"),
+        Some(json!({"kind":"succeed","evidence":evidence})),
+    )
+    .await;
+    assert_eq!(full.0, StatusCode::CREATED, "{}", full.1);
+    let cap = call(&app, "GET", &cap_path, Some(&ro), None, None).await;
+    assert!(cap.1["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|x| x["available_minor"] == "0"));
+    let journal = call(
+        &app,
+        "GET",
+        &format!(
+            "/v1/ledger/journals/{}",
+            full.1["journal_id"].as_str().unwrap()
+        ),
+        Some(&ledger),
+        None,
+        None,
+    )
+    .await;
+    assert!(journal.1["posting"]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l["account_id"] == loss.1["id"]
+            && l["amount_minor"] == "60000"
+            && l["side"] == "debit"));
     let large_plan=call(&app,"POST",&format!("/v1/payment-intents/{large_intent}/settlement-plan"),Some(&operator),Some("large-plan"),Some(json!({"collection_account_id":collection,"components":[
         {"id":Uuid::new_v4(),"reference_id":Uuid::new_v4(),"kind":"platform_margin","partner_id":null,"payable_account_id":accounts[3],"due_at":null,"rule":{"kind":"percentage","bps":9999}},
         {"id":Uuid::new_v4(),"reference_id":Uuid::new_v4(),"kind":"refund_reserve","partner_id":null,"payable_account_id":accounts[4],"due_at":null,"rule":{"kind":"remainder"}}
@@ -4106,5 +4233,2350 @@ async fn settlement_split_capture_adjustment_and_fenced_batch_lifecycle() {
             .map(|c| i128::from(c.initial_budget_minor.get()))
             .sum::<i128>(),
         i128::from(i64::MAX)
+    );
+    drain_all_outbox(&admin, &app, tenant_id).await;
+}
+
+/// Independent travel contract with real PostgreSQL guards. Provider observations
+/// are only produced by the existing test-only adapter in this test binary.
+#[tokio::test]
+async fn travel_schedule_concurrency_service_and_capture_allocation() {
+    use kepler_payments_domain::{
+        lifecycle::{OperationKind, Status},
+        Currency, MinorUnits,
+    };
+    use kepler_payments_protocol::*;
+    use kepler_payments_service::{
+        adapter_engine::{self, Execution},
+        lifecycle::Trace,
+        providers,
+    };
+    struct Confirmed(Route);
+    impl PaymentAdapter for Confirmed {
+        fn route(&self) -> &Route {
+            &self.0
+        }
+        fn execute<'a>(
+            &'a self,
+            r: &'a kepler_payments_protocol::Request,
+        ) -> AdapterFuture<'a, Observation> {
+            Box::pin(async move {
+                Ok(Observation {
+                    identity: r.identity.clone(),
+                    evidence_id: format!("evt-{}", r.identity.operation_id),
+                    provider_operation_ref: format!("fixture-{}", r.identity.operation_id),
+                    status: ProviderStatus::Confirmed,
+                    observed_at: chrono::Utc::now(),
+                    fee: None,
+                })
+            })
+        }
+        fn lookup<'a>(
+            &'a self,
+            r: &'a kepler_payments_protocol::Request,
+        ) -> AdapterFuture<'a, Observation> {
+            self.execute(r)
+        }
+        fn verify_webhook<'a>(
+            &'a self,
+            _: &'a [u8],
+            _: &'a [(&'a str, &'a [u8])],
+        ) -> AdapterFuture<'a, VerifiedEvent> {
+            Box::pin(async {
+                Err(AdapterError {
+                    code: ErrorCode::Authentication,
+                })
+            })
+        }
+    }
+    let admin = pool("ADMIN_DATABASE_URL").await;
+    let runtime = pool("DATABASE_URL").await;
+    db::verify_runtime(&runtime).await.unwrap();
+    let app = http::router(runtime.clone());
+    let t = tenant(&admin).await;
+    let t2 = tenant(&admin).await;
+    let (_, foreign) = credential(&admin, t2, "travel_reader").await;
+    let (_, travel) = credential(&admin, t, "travel_operator").await;
+    let (_, reader) = credential(&admin, t, "travel_reader").await;
+    let (_, writer) = credential(&admin, t, "intent_writer").await;
+    let (_, ledger) = credential(&admin, t, "ledger_writer").await;
+    let (_, settlement) = credential(&admin, t, "settlement_operator").await;
+    let (_, payment) = credential(&admin, t, "payment_operator").await;
+    let (_, executor) = credential(&admin, t, "payment_executor").await;
+    let exec = auth::authenticate(&runtime, &executor).await.unwrap();
+    let collection = fx_asset(&app, &ledger, "travel-collection", "USD").await;
+    let partner = Uuid::new_v4();
+    let b = Uuid::new_v4();
+    let flight = Uuid::new_v4();
+    let margin = Uuid::new_v4();
+    let deposit = Uuid::new_v4();
+    let final_id = Uuid::new_v4();
+    let due: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT clock_timestamp()+interval '1 day'")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    let mut components = vec![];
+    for (id, code, kind, service, partner, budget, units) in [
+        (
+            flight,
+            "travel-flight",
+            "supplier",
+            "flight",
+            Some(partner),
+            "120000",
+            4,
+        ),
+        (
+            margin,
+            "travel-margin",
+            "platform_margin",
+            "platform_margin",
+            None,
+            "30000",
+            0,
+        ),
+    ] {
+        let a = call(
+            &app,
+            "POST",
+            "/v1/ledger/accounts",
+            Some(&ledger),
+            Some(code),
+            Some(
+                json!({"code":code,"class":"liability","currency":"USD","counterparty_id":partner}),
+            ),
+        )
+        .await;
+        assert_eq!(a.0, StatusCode::CREATED, "{}", a.1);
+        components.push(json!({"definition":{"id":id,"reference_id":Uuid::new_v4(),"kind":kind,"partner_id":partner,"payable_account_id":a.1["id"],"due_at":partner.map(|_|due),"rule":{"kind":"fixed","amount_minor":budget}},"service_kind":service,"external_ref":code,"service_units":units}));
+    }
+    let body = json!({"booking_id":b,"booking_ref":"backend-booking-42","journey_id":"journey-42","package_id":"package-42","agency_id":"agency-42","group_id":null,"corporate_id":null,"invoice_ref":null,"price_ref":"sealed-quote-42","kind":"family","traveler_count":4,"money":{"currency":"USD","amount_minor":"150000"},"collection_account_id":collection,"components":components,"installments":[{"id":deposit,"kind":"deposit","due_at":due,"shares":[{"component_id":flight,"amount_minor":"40000"},{"component_id":margin,"amount_minor":"10000"}]},{"id":final_id,"kind":"final","due_at":due+chrono::Duration::days(2),"shares":[{"component_id":flight,"amount_minor":"80000"},{"component_id":margin,"amount_minor":"20000"}]}]});
+    let contracts = "/v1/travel/contracts";
+    let path = format!("/v1/travel/bookings/{b}");
+    let issue = format!("{path}/attempts");
+    let reductions = format!("{path}/reductions");
+    let services = format!("{path}/service-reports");
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            contracts,
+            Some(&reader),
+            Some("contract"),
+            Some(body.clone())
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let mut bad = body.clone();
+    bad["installments"][0]["shares"][0]["amount_minor"] = json!("40001");
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            contracts,
+            Some(&travel),
+            Some("bad"),
+            Some(bad)
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    let r = call(
+        &app,
+        "POST",
+        contracts,
+        Some(&travel),
+        Some("contract"),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(r.0, StatusCode::CREATED, "{}", r.1);
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            contracts,
+            Some(&travel),
+            Some("contract"),
+            Some(body.clone())
+        )
+        .await
+        .1,
+        r.1
+    );
+    assert_eq!(
+        call(&app, "GET", &path, Some(&foreign), None, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/v1/payment-intents",
+            Some(&writer),
+            Some("bypass"),
+            Some(json!({"booking_id":b,"money":{"currency":"USD","amount_minor":"1"}}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let reduction = json!({"installment_id":final_id,"component_id":flight,"amount_minor":"10000","evidence_ref":"cancel-flight-part"});
+    let r = call(
+        &app,
+        "POST",
+        &reductions,
+        Some(&travel),
+        Some("reduce"),
+        Some(reduction.clone()),
+    )
+    .await;
+    assert_eq!(r.0, StatusCode::CREATED, "{}", r.1);
+    let report = json!({"component_id":flight,"fulfilled_units":1,"canceled_units":1,"evidence_ref":"service-rev-1"});
+    let r = call(
+        &app,
+        "POST",
+        &services,
+        Some(&travel),
+        Some("service"),
+        Some(report),
+    )
+    .await;
+    assert_eq!(r.0, StatusCode::CREATED, "{}", r.1);
+    assert_eq!(call(&app,"POST",&services,Some(&travel),Some("bad-service"),Some(json!({"component_id":flight,"fulfilled_units":0,"canceled_units":1,"evidence_ref":"service-rev-2"}))).await.0,StatusCode::CONFLICT);
+    let request = json!({"installment_id":deposit});
+    let (a, c) = tokio::join!(
+        call(
+            &app,
+            "POST",
+            &issue,
+            Some(&travel),
+            Some("attempt-1"),
+            Some(request.clone())
+        ),
+        call(
+            &app,
+            "POST",
+            &issue,
+            Some(&travel),
+            Some("attempt-2"),
+            Some(request.clone())
+        )
+    );
+    assert!(
+        (a.0 == StatusCode::CREATED && c.0 == StatusCode::CONFLICT)
+            || (c.0 == StatusCode::CREATED && a.0 == StatusCode::CONFLICT),
+        "{a:?} {c:?}"
+    );
+    let (attempt, key) = if a.0 == StatusCode::CREATED {
+        (a.1, "attempt-1")
+    } else {
+        (c.1, "attempt-2")
+    };
+    assert_eq!(attempt["money"]["amount_minor"], "50000");
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &issue,
+            Some(&travel),
+            Some(key),
+            Some(request.clone())
+        )
+        .await
+        .1,
+        attempt
+    );
+    let intent: Uuid = attempt["intent_id"].as_str().unwrap().parse().unwrap();
+    let cmd = format!("/v1/payment-intents/{intent}/lifecycle/commands");
+    let r = call(
+        &app,
+        "POST",
+        &cmd,
+        Some(&payment),
+        Some("authorize"),
+        Some(json!({"kind":"authorize"})),
+    )
+    .await;
+    assert_eq!(r.0, StatusCode::CONFLICT, "{}", r.1);
+    let plan_path = format!("/v1/payment-intents/{intent}/settlement-plan");
+    let mut forged = attempt["settlement_plan"].clone();
+    let x = forged["components"].as_array_mut().unwrap();
+    x[0]["reference_id"] = json!(Uuid::new_v4());
+    assert_ne!(
+        call(
+            &app,
+            "POST",
+            &plan_path,
+            Some(&settlement),
+            Some("forged"),
+            Some(forged)
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let plan = call(
+        &app,
+        "POST",
+        &plan_path,
+        Some(&settlement),
+        Some("plan"),
+        Some(attempt["settlement_plan"].clone()),
+    )
+    .await;
+    assert_eq!(plan.0, StatusCode::CREATED, "{}", plan.1);
+    let route = Route {
+        id: Uuid::new_v4(),
+        tenant_id: t,
+        account_ref: "fixture-travel".into(),
+        manifest: Manifest {
+            protocol_version: VERSION,
+            adapter: "test-only".into(),
+            environment: Environment::Sandbox,
+            capabilities: [
+                OperationKind::Authorize,
+                OperationKind::Capture,
+                OperationKind::Cancel,
+            ]
+            .into_iter()
+            .map(|kind| Capability {
+                action: kind.into(),
+                method: Method::Card,
+                currency: Currency::Usd,
+                minimum: MinorUnits::new(1).unwrap(),
+                maximum: MinorUnits::new(200000).unwrap(),
+                partial: kind == OperationKind::Capture,
+                lookup: true,
+            })
+            .collect(),
+        },
+    };
+    providers::register(&admin, &route).await.unwrap();
+    configure_routing(&admin, &route, 100).await;
+    let adapter = Confirmed(route.clone());
+    let trace = || Trace {
+        correlation_id: Uuid::new_v4(),
+        request_id: Uuid::new_v4(),
+    };
+    let r = call(
+        &app,
+        "POST",
+        &cmd,
+        Some(&payment),
+        Some("authorize"),
+        Some(json!({"kind":"authorize"})),
+    )
+    .await;
+    assert_eq!(r.0, StatusCode::ACCEPTED, "{}", r.1);
+    let op = r.1["last_operation"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let decision = plan_test(&app, intent, &payment, "routing", vec![]).await;
+    let state = adapter_engine::dispatch(
+        &runtime,
+        &adapter,
+        Execution {
+            principal: exec,
+            intent,
+            operation: op,
+            method: Method::Card,
+            routing_decision_id: Some(decision.id),
+            trace: trace(),
+        },
+        Some(
+            routing::RoutedInstrument::new(
+                route.id,
+                decision.id,
+                InstrumentRef::new("pm_fixture".into()).unwrap(),
+            )
+            .unwrap(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(state.status, Status::Authorized);
+    let r = call(
+        &app,
+        "POST",
+        &cmd,
+        Some(&payment),
+        Some("capture"),
+        Some(json!({"kind":"capture","money":{"currency":"USD","amount_minor":"50000"}})),
+    )
+    .await;
+    assert_eq!(r.0, StatusCode::ACCEPTED, "{}", r.1);
+    let op: Uuid = r.1["last_operation"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let state = adapter_engine::dispatch(
+        &runtime,
+        &adapter,
+        Execution {
+            principal: exec,
+            intent,
+            operation: op,
+            method: Method::Card,
+            routing_decision_id: None,
+            trace: trace(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(state.status, Status::Captured);
+    let r = call(
+        &app,
+        "POST",
+        &issue,
+        Some(&travel),
+        Some("final-blocked"),
+        Some(json!({"installment_id":final_id})),
+    )
+    .await;
+    assert_eq!(r.0, StatusCode::CONFLICT, "{}", r.1);
+    let event:Uuid=sqlx::query_scalar("SELECT id FROM kepler_payments.payment_lifecycle_events WHERE tenant_id=$1 AND intent_id=$2 AND operation_id=$3 AND event_type='provider_evidence'").bind(t).bind(intent).bind(op).fetch_one(&admin).await.unwrap();
+    let fund = call(
+        &app,
+        "POST",
+        &format!(
+            "/v1/settlement/plans/{}/funding",
+            plan.1["id"].as_str().unwrap()
+        ),
+        Some(&settlement),
+        Some("fund"),
+        Some(json!({"capture_event_id":event})),
+    )
+    .await;
+    assert_eq!(fund.0, StatusCode::CREATED, "{}", fund.1);
+    let view = call(&app, "GET", &path, Some(&reader), None, None).await;
+    assert_eq!(view.0, StatusCode::OK, "{}", view.1);
+    assert_eq!(
+        view.1["installments"][0]["confirmed_captured_minor"],
+        "50000"
+    );
+    assert_eq!(view.1["installments"][0]["unallocated_minor"], "0");
+    let r = call(
+        &app,
+        "POST",
+        &issue,
+        Some(&travel),
+        Some("final"),
+        Some(json!({"installment_id":final_id})),
+    )
+    .await;
+    assert_eq!(r.0, StatusCode::CREATED, "{}", r.1);
+    assert_eq!(r.1["money"]["amount_minor"], "90000");
+    let final_intent = r.1["intent_id"].as_str().unwrap();
+    let r = call(
+        &app,
+        "POST",
+        &format!("/v1/payment-intents/{final_intent}/lifecycle/commands"),
+        Some(&payment),
+        Some("cancel-final"),
+        Some(json!({"kind":"cancel"})),
+    )
+    .await;
+    assert_eq!(r.0, StatusCode::ACCEPTED, "{}", r.1);
+    let r=call(&app,"POST",&reductions,Some(&travel),Some("paid-reduce"),Some(json!({"installment_id":deposit,"component_id":flight,"amount_minor":"1000","evidence_ref":"paid-cancel"}))).await;
+    assert_eq!(r.0, StatusCode::CREATED, "{}", r.1);
+    let r = call(
+        &app,
+        "POST",
+        &issue,
+        Some(&travel),
+        Some("final-credit-blocked"),
+        Some(json!({"installment_id":final_id})),
+    )
+    .await;
+    assert_eq!(r.0, StatusCode::CONFLICT, "{}", r.1);
+    let view = call(&app, "GET", &path, Some(&reader), None, None).await;
+    assert!(view.1["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["credit_required_minor"] == "1000"));
+
+    // Block 11: concurrent partial refunds reserve the same travel credit once.
+    let (_, refund_operator) = credential(&admin, t, "refund_operator").await;
+    let (_, refund_approver) = credential(&admin, t, "refund_approver").await;
+    let (_, refund_recorder) = credential(&admin, t, "refund_recorder").await;
+    let (_, refund_reader) = credential(&admin, t, "refund_reader").await;
+    let (_, foreign_refund) = credential(&admin, t2, "refund_reader").await;
+    let payment_ref = state.authorization_provider_id.clone().unwrap();
+    let refund_body = json!({"intent_id":intent,"money":{"currency":"USD","amount_minor":"1000"},"shares":[{"component_id":flight,"amount_minor":"1000"}],"loss_account_id":null,"reason_ref":"paid-cancel","opening_evidence":null});
+    let mut excess = refund_body.clone();
+    excess["money"]["amount_minor"] = json!("1001");
+    excess["shares"][0]["amount_minor"] = json!("1001");
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/v1/refunds",
+            Some(&refund_operator),
+            Some("excess-refund"),
+            Some(excess)
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let (r1, r2) = tokio::join!(
+        call(
+            &app,
+            "POST",
+            "/v1/refunds",
+            Some(&refund_operator),
+            Some("refund-one"),
+            Some(refund_body.clone())
+        ),
+        call(
+            &app,
+            "POST",
+            "/v1/refunds",
+            Some(&refund_operator),
+            Some("refund-two"),
+            Some(refund_body.clone())
+        )
+    );
+    assert!(
+        (r1.0 == StatusCode::CREATED && r2.0 == StatusCode::CONFLICT)
+            || (r2.0 == StatusCode::CREATED && r1.0 == StatusCode::CONFLICT),
+        "{r1:?} {r2:?}"
+    );
+    let (case, case_key) = if r1.0 == StatusCode::CREATED {
+        (r1.1, "refund-one")
+    } else {
+        (r2.1, "refund-two")
+    };
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/v1/refunds",
+            Some(&refund_operator),
+            Some(case_key),
+            Some(refund_body.clone())
+        )
+        .await
+        .1,
+        case
+    );
+    let case_id = case["id"].as_str().unwrap();
+    let case_path = format!("/v1/returns/{case_id}");
+    let return_cmd = format!("{case_path}/commands");
+    assert_eq!(
+        call(&app, "GET", &case_path, Some(&foreign_refund), None, None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &return_cmd,
+            Some(&refund_operator),
+            Some("approve-wrong"),
+            Some(json!({"kind":"approve"}))
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &return_cmd,
+            Some(&refund_operator),
+            Some("early-claim"),
+            Some(json!({"kind":"claim"}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let approve = call(
+        &app,
+        "POST",
+        &return_cmd,
+        Some(&refund_approver),
+        Some("approve-return"),
+        Some(json!({"kind":"approve"})),
+    )
+    .await;
+    assert_eq!(approve.0, StatusCode::CREATED, "{}", approve.1);
+    let claim = call(
+        &app,
+        "POST",
+        &return_cmd,
+        Some(&refund_operator),
+        Some("claim-return"),
+        Some(json!({"kind":"claim"})),
+    )
+    .await;
+    assert_eq!(claim.0, StatusCode::CREATED, "{}", claim.1);
+    let unknown = call(
+        &app,
+        "POST",
+        &return_cmd,
+        Some(&refund_recorder),
+        Some("unknown-return"),
+        Some(json!({"kind":"mark_unknown"})),
+    )
+    .await;
+    assert_eq!(unknown.0, StatusCode::CREATED, "{}", unknown.1);
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &return_cmd,
+            Some(&refund_approver),
+            Some("unsafe-cancel"),
+            Some(json!({"kind":"cancel"}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &return_cmd,
+            Some(&refund_operator),
+            Some("unsafe-claim"),
+            Some(json!({"kind":"claim"}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let evidence_at: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    let evidence = |external: &str, reference: &str, amount: &str| json!({"route_id":route.id,"payment_ref":payment_ref,"external_ref":external,"evidence_ref":reference,"money":{"currency":"USD","amount_minor":amount},"observed_at":evidence_at});
+    let good =
+        json!({"kind":"succeed","evidence":evidence("fixture-refund-1","refund-success","1000")});
+    let bad =
+        json!({"kind":"succeed","evidence":evidence("fixture-refund-1","wrong-amount","1001")});
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &return_cmd,
+            Some(&refund_recorder),
+            Some("invalid-evidence"),
+            Some(bad)
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let succeeded = call(
+        &app,
+        "POST",
+        &return_cmd,
+        Some(&refund_recorder),
+        Some("confirm-return"),
+        Some(good.clone()),
+    )
+    .await;
+    assert_eq!(succeeded.0, StatusCode::CREATED, "{}", succeeded.1);
+    assert!(succeeded.1["journal_id"].is_string());
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &return_cmd,
+            Some(&refund_recorder),
+            Some("confirm-return"),
+            Some(good.clone())
+        )
+        .await
+        .1,
+        succeeded.1
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &return_cmd,
+            Some(&refund_recorder),
+            Some("duplicate-return"),
+            Some(good)
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let cview = call(&app, "GET", &case_path, Some(&refund_reader), None, None).await;
+    assert_eq!(cview.1["status"], "succeeded");
+    let history = call(
+        &app,
+        "GET",
+        &format!("{case_path}/events?after=1&limit=2"),
+        Some(&refund_reader),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(history.1.as_array().unwrap().len(), 2);
+    let rv = call(&app, "GET", &path, Some(&reader), None, None).await;
+    assert!(rv.1["positions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["refunded_minor"] == "1000" && p["credit_required_minor"] == "0"));
+    let cap = call(
+        &app,
+        "GET",
+        &format!("/v1/payment-intents/{intent}/return-capacity"),
+        Some(&refund_reader),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(cap.0, StatusCode::OK, "{}", cap.1);
+    assert!(cap.1["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["returned_minor"] == "1000" && p["available_minor"] == "39000"));
+    // Dispute debited, lost, then recovered: debit and exact inverse, no manufactured refund.
+    let dispute_body = json!({"intent_id":intent,"money":{"currency":"USD","amount_minor":"2000"},"shares":[{"component_id":flight,"amount_minor":"2000"}],"loss_account_id":null,"reason_ref":"fixture-dispute","opening_evidence":evidence("fixture-dispute-1","dispute-open","2000")});
+    let dispute = call(
+        &app,
+        "POST",
+        "/v1/disputes",
+        Some(&refund_recorder),
+        Some("open-dispute"),
+        Some(dispute_body.clone()),
+    )
+    .await;
+    assert_eq!(dispute.0, StatusCode::CREATED, "{}", dispute.1);
+    assert_ne!(
+        call(
+            &app,
+            "POST",
+            "/v1/disputes",
+            Some(&refund_recorder),
+            Some("duplicate-dispute"),
+            Some(dispute_body)
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let dispute_path = format!("/v1/returns/{}/commands", dispute.1["id"].as_str().unwrap());
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &issue,
+            Some(&travel),
+            Some("disputed-booking"),
+            Some(json!({"installment_id":final_id}))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let debit=call(&app,"POST",&dispute_path,Some(&refund_recorder),Some("debit-dispute"),Some(json!({"kind":"dispute_debit","evidence":evidence("fixture-dispute-1","dispute-debit","2000")}))).await;
+    assert_eq!(debit.0, StatusCode::CREATED, "{}", debit.1);
+    assert!(debit.1["journal_id"].is_string());
+    let lost=call(&app,"POST",&dispute_path,Some(&refund_recorder),Some("lost-dispute"),Some(json!({"kind":"dispute_lose","evidence":evidence("fixture-dispute-1","dispute-lost","2000")}))).await;
+    assert_eq!(lost.0, StatusCode::CREATED, "{}", lost.1);
+    assert!(lost.1["journal_id"].is_null());
+    let recovered=call(&app,"POST",&dispute_path,Some(&refund_recorder),Some("recover-dispute"),Some(json!({"kind":"dispute_recover","evidence":evidence("fixture-dispute-1","dispute-recovered","2000")}))).await;
+    assert_eq!(recovered.0, StatusCode::CREATED, "{}", recovered.1);
+    assert!(recovered.1["journal_id"].is_string());
+    let again = call(
+        &app,
+        "POST",
+        &issue,
+        Some(&travel),
+        Some("final-after-return"),
+        Some(json!({"installment_id":final_id})),
+    )
+    .await;
+    assert_eq!(again.0, StatusCode::CREATED, "{}", again.1);
+    assert_eq!(again.1["money"]["amount_minor"], "90000");
+    let count:i64=sqlx::query_scalar("SELECT count(*) FROM kepler_payments.ledger_journals WHERE tenant_id=$1 AND source_system='kepler.returns.v1'").bind(t).fetch_one(&admin).await.unwrap();
+    assert_eq!(count, 3);
+    let notices:i64=sqlx::query_scalar("SELECT count(*) FROM kepler_payments.outbox_events WHERE tenant_id=$1 AND event_type IN('refund.changed.v1','dispute.changed.v1')").bind(t).fetch_one(&admin).await.unwrap();
+    assert_eq!(notices, 9);
+    assert!(sqlx::query(
+        "UPDATE kepler_payments.refund_cases SET document=document WHERE tenant_id=$1"
+    )
+    .bind(t)
+    .execute(&admin)
+    .await
+    .is_err());
+    let unscoped: i64 = sqlx::query_scalar("SELECT count(*) FROM kepler_payments.refund_cases")
+        .fetch_one(&runtime)
+        .await
+        .unwrap();
+    assert_eq!(unscoped, 0);
+    let records: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM kepler_payments.travel_records WHERE tenant_id=$1",
+    )
+    .bind(t)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    let outbox:i64=sqlx::query_scalar("SELECT count(*) FROM kepler_payments.outbox_events WHERE tenant_id=$1 AND event_type='travel.changed.v1'").bind(t).fetch_one(&admin).await.unwrap();
+    assert_eq!(records, outbox);
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            &format!("{path}/events?limit=2"),
+            Some(&reader),
+            None,
+            None
+        )
+        .await
+        .1
+        .as_array()
+        .unwrap()
+        .len(),
+        2
+    );
+    // History remains append-only even when attempted with owner privileges.
+    assert!(sqlx::query(
+        "UPDATE kepler_payments.travel_records SET document=document WHERE tenant_id=$1"
+    )
+    .bind(t)
+    .execute(&admin)
+    .await
+    .is_err());
+    let unscoped: i64 = sqlx::query_scalar("SELECT count(*) FROM kepler_payments.travel_records")
+        .fetch_one(&runtime)
+        .await
+        .unwrap();
+    assert_eq!(unscoped, 0);
+    // Existing generic intents cannot be retroactively turned into managed bookings.
+    let past_booking = Uuid::new_v4();
+    let r = call(
+        &app,
+        "POST",
+        "/v1/payment-intents",
+        Some(&writer),
+        Some("existing"),
+        Some(json!({"booking_id":past_booking,"money":{"amount_minor":"1","currency":"USD"}})),
+    )
+    .await;
+    assert_eq!(r.0, StatusCode::CREATED);
+    let mut retro = body.clone();
+    retro["booking_id"] = json!(past_booking);
+    retro["booking_ref"] = json!("existing-booking");
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            contracts,
+            Some(&travel),
+            Some("retro"),
+            Some(retro)
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    // A past deadline never creates a new charge attempt.
+    let overdue_booking = Uuid::new_v4();
+    let mut overdue = body.clone();
+    overdue["booking_id"] = json!(overdue_booking);
+    overdue["booking_ref"] = json!("overdue-booking");
+    overdue["installments"][0]["due_at"] = json!(due - chrono::Duration::days(2));
+    overdue["installments"][1]["due_at"] =
+        json!(due - chrono::Duration::days(1) - chrono::Duration::minutes(1));
+    let r = call(
+        &app,
+        "POST",
+        contracts,
+        Some(&travel),
+        Some("overdue"),
+        Some(overdue),
+    )
+    .await;
+    assert_eq!(r.0, StatusCode::CREATED, "{}", r.1);
+    let r = call(
+        &app,
+        "POST",
+        &format!("/v1/travel/bookings/{overdue_booking}/attempts"),
+        Some(&travel),
+        Some("overdue-attempt"),
+        Some(json!({"installment_id":deposit})),
+    )
+    .await;
+    assert_eq!(r.0, StatusCode::CONFLICT, "{}", r.1);
+    drain_all_outbox(&admin, &app, t).await;
+}
+
+#[tokio::test]
+async fn merchant_onboarding_limits_partner_scope_and_financial_projection() {
+    use kepler_payments_domain::{
+        lifecycle::{OperationKind, Status},
+        Currency, MinorUnits,
+    };
+    use kepler_payments_protocol::*;
+    use kepler_payments_service::{
+        adapter_engine::{self, Execution},
+        lifecycle::Trace,
+        providers,
+    };
+    struct Confirmed(Route);
+    impl PaymentAdapter for Confirmed {
+        fn route(&self) -> &Route {
+            &self.0
+        }
+        fn execute<'a>(
+            &'a self,
+            r: &'a kepler_payments_protocol::Request,
+        ) -> AdapterFuture<'a, Observation> {
+            Box::pin(async move {
+                Ok(Observation {
+                    identity: r.identity.clone(),
+                    evidence_id: format!("evt-{}", r.identity.operation_id),
+                    provider_operation_ref: format!("fixture-{}", r.identity.operation_id),
+                    status: ProviderStatus::Confirmed,
+                    observed_at: chrono::Utc::now(),
+                    fee: None,
+                })
+            })
+        }
+        fn lookup<'a>(
+            &'a self,
+            r: &'a kepler_payments_protocol::Request,
+        ) -> AdapterFuture<'a, Observation> {
+            self.execute(r)
+        }
+        fn verify_webhook<'a>(
+            &'a self,
+            _: &'a [u8],
+            _: &'a [(&'a str, &'a [u8])],
+        ) -> AdapterFuture<'a, VerifiedEvent> {
+            Box::pin(async {
+                Err(AdapterError {
+                    code: ErrorCode::Authentication,
+                })
+            })
+        }
+    }
+    let admin = pool("ADMIN_DATABASE_URL").await;
+    let runtime = pool("DATABASE_URL").await;
+    let app = http::router(runtime.clone());
+    let t = tenant(&admin).await;
+    let foreign = tenant(&admin).await;
+    let (_, foreign_reader) = credential(&admin, foreign, "merchant_reader").await;
+    let (_, operator) = credential(&admin, t, "merchant_operator").await;
+    let (_, reviewer) = credential(&admin, t, "merchant_reviewer").await;
+    let (_, reader) = credential(&admin, t, "merchant_reader").await;
+    let (_, writer) = credential(&admin, t, "intent_writer").await;
+    let (_, payment_op) = credential(&admin, t, "payment_operator").await;
+    let (_, executor) = credential(&admin, t, "payment_executor").await;
+    let (_, ledger) = credential(&admin, t, "ledger_writer").await;
+    let (_, settlement) = credential(&admin, t, "settlement_operator").await;
+    let (_, refund_op) = credential(&admin, t, "refund_operator").await;
+    let (_, refund_approver) = credential(&admin, t, "refund_approver").await;
+    let (_, refund_recorder) = credential(&admin, t, "refund_recorder").await;
+    let p = auth::authenticate(&runtime, &executor).await.unwrap();
+    let profile = |name: &str, category: &str, external: &str, kyc: bool| json!({"legal_name":name,"external_ref":external,"country":"UZ","category":category,"kyc_required":kyc});
+    let policy = json!({"limits":[{"currency":"USD","transaction_max_minor":"100000","daily_max_minor":"200000"}],"platform_margin_cap_bps":1000,"settlement_delay_days":0});
+    let merchant = json!({"id":t,"profile":profile("Test Agency","travel_agency","agency-test",true),"policy":policy});
+    let created = call(
+        &app,
+        "POST",
+        "/v1/merchants",
+        Some(&operator),
+        Some("merchant-register"),
+        Some(merchant.clone()),
+    )
+    .await;
+    assert_eq!(created.0, StatusCode::CREATED, "{}", created.1);
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/v1/merchants",
+            Some(&operator),
+            Some("merchant-register"),
+            Some(merchant.clone())
+        )
+        .await
+        .1,
+        created.1
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/v1/merchants",
+            Some(&reader),
+            Some("no"),
+            Some(merchant)
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let draft = |amount: &str| json!({"booking_id":Uuid::new_v4(),"money":{"amount_minor":amount,"currency":"USD"}});
+    let first = draft("100000");
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/v1/payment-intents",
+            Some(&writer),
+            Some("pending"),
+            Some(first.clone())
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let valid_until: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT clock_timestamp()+interval '60 days'")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    let review = |kyc: Option<&str>| json!({"agreement_ref":"external-agreement-test","kyb_ref":"external-kyb-test","kyc_ref":kyc,"valid_until":valid_until});
+    let activate = |revision, kyc| json!({"kind":"activate","expected_revision":revision,"review":review(kyc)});
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/v1/merchants/commands",
+            Some(&reviewer),
+            Some("missing-kyc"),
+            Some(activate(1, None))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/v1/merchants/commands",
+            Some(&operator),
+            Some("self-approve"),
+            Some(activate(1, Some("kyc")))
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let active = call(
+        &app,
+        "POST",
+        "/v1/merchants/commands",
+        Some(&reviewer),
+        Some("approve"),
+        Some(activate(1, Some("kyc"))),
+    )
+    .await;
+    assert_eq!(active.0, StatusCode::CREATED, "{}", active.1);
+    assert_eq!(active.1["revision"], 2);
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/v1/merchants/commands",
+            Some(&reviewer),
+            Some("stale"),
+            Some(activate(1, Some("kyc")))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let mut partners = Vec::new();
+    for (label, category) in [("hotel-a", "hotel"), ("hotel-b", "hotel")] {
+        let partner = Uuid::new_v4();
+        let path = format!("/v1/partners/{partner}");
+        let r = call(
+            &app,
+            "POST",
+            "/v1/partners",
+            Some(&operator),
+            Some(label),
+            Some(json!({"id":partner,"profile":profile(label,category,label,false),"policy":null})),
+        )
+        .await;
+        assert_eq!(r.0, StatusCode::CREATED, "{}", r.1);
+        let cid = Uuid::new_v4();
+        let (token, digest) = auth::issue_secret(cid);
+        let issue = || {
+            sqlx::query("INSERT INTO kepler_payments.service_credentials(id,tenant_id,role,secret_digest,expires_at,partner_id) VALUES($1,$2,'partner_reader',$3,clock_timestamp()+interval '1 day',$4)").bind(cid).bind(t).bind(digest.as_slice()).bind(partner).execute(&admin)
+        };
+        assert!(issue().await.is_err());
+        let approved = call(
+            &app,
+            "POST",
+            &format!("{path}/commands"),
+            Some(&reviewer),
+            Some(&format!("{label}-approve")),
+            Some(activate(1, None)),
+        )
+        .await;
+        assert_eq!(approved.0, StatusCode::CREATED, "{}", approved.1);
+        issue().await.unwrap();
+        assert_eq!(
+            call(&app, "GET", &path, Some(&foreign_reader), None, None)
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            call(&app, "GET", &path, Some(&token), None, None).await.0,
+            StatusCode::FORBIDDEN
+        );
+        let own = call(&app, "GET", "/v1/partners/self", Some(&token), None, None).await;
+        assert_eq!(own.0, StatusCode::OK, "{}", own.1);
+        assert_eq!(own.1["id"], partner.to_string());
+        assert!(own.1.get("review").is_none() && own.1.get("audit").is_none());
+        partners.push((partner, cid, token));
+    }
+    let (partner_a, _, token_a) = &partners[0];
+    let (partner_b, cid_b, token_b) = &partners[1];
+    assert_eq!(
+        call(&app, "GET", "/v1/merchants", Some(token_a), None, None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            "/v1/ledger/accounts",
+            Some(token_a),
+            None,
+            None
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/v1/payment-intents",
+            Some(&writer),
+            Some("too-large"),
+            Some(draft("100001"))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let created = call(
+        &app,
+        "POST",
+        "/v1/payment-intents",
+        Some(&writer),
+        Some("main-draft"),
+        Some(first.clone()),
+    )
+    .await;
+    assert_eq!(created.0, StatusCode::CREATED, "{}", created.1);
+    let intent: Uuid = created.1["id"].as_str().unwrap().parse().unwrap();
+    let mut calls = tokio::task::JoinSet::new();
+    for i in 0..4 {
+        let app = app.clone();
+        let token = writer.clone();
+        let req = draft("75000");
+        calls.spawn(async move {
+            call(
+                &app,
+                "POST",
+                "/v1/payment-intents",
+                Some(&token),
+                Some(&format!("race-{i}")),
+                Some(req),
+            )
+            .await
+        });
+    }
+    let mut success = 0;
+    while let Some(r) = calls.join_next().await {
+        let r = r.unwrap();
+        assert!(
+            matches!(r.0, StatusCode::CREATED | StatusCode::CONFLICT),
+            "{} {}",
+            r.0,
+            r.1
+        );
+        if r.0 == StatusCode::CREATED {
+            success += 1;
+        }
+    }
+    assert_eq!(success, 1);
+    let unplanned: Uuid = sqlx::query_scalar(
+        "SELECT id FROM kepler_payments.payment_intents WHERE tenant_id=$1 AND id<>$2",
+    )
+    .bind(t)
+    .bind(intent)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    let unplanned_command = call(
+        &app,
+        "POST",
+        &format!("/v1/payment-intents/{unplanned}/lifecycle/commands"),
+        Some(&payment_op),
+        Some("unplanned-authorize"),
+        Some(json!({"kind":"authorize"})),
+    )
+    .await;
+    assert_eq!(unplanned_command.0, StatusCode::CONFLICT);
+
+    let collection = fx_asset(&app, &ledger, "merchant-collection", "USD").await;
+    let mut components = Vec::new();
+    let due: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT clock_timestamp()+interval '1 day'")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    for (code, kind, partner, amt) in [
+        ("hotel-payable", "supplier", Some(*partner_a), "90000"),
+        ("merchant-margin", "platform_margin", None, "10000"),
+    ] {
+        let a = call(
+            &app,
+            "POST",
+            "/v1/ledger/accounts",
+            Some(&ledger),
+            Some(code),
+            Some(
+                json!({"code":code,"class":"liability","currency":"USD","counterparty_id":partner}),
+            ),
+        )
+        .await;
+        assert_eq!(a.0, StatusCode::CREATED, "{}", a.1);
+        components.push(json!({"id":Uuid::new_v4(),"reference_id":Uuid::new_v4(),"kind":kind,"partner_id":partner,"due_at":partner.map(|_|due),"payable_account_id":a.1["id"],"rule":{"kind":"fixed","amount_minor":amt}}));
+    }
+    let supplier_component = components[0]["id"].clone();
+    let margin_component = components[1]["id"].clone();
+    let plan_path = format!("/v1/payment-intents/{intent}/settlement-plan");
+    let input = json!({"collection_account_id":collection,"components":components});
+    let mut excessive = input.clone();
+    excessive["components"][0]["rule"]["amount_minor"] = json!("80000");
+    excessive["components"][1]["rule"]["amount_minor"] = json!("20000");
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &plan_path,
+            Some(&settlement),
+            Some("excessive"),
+            Some(excessive)
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let plan = call(
+        &app,
+        "POST",
+        &plan_path,
+        Some(&settlement),
+        Some("plan"),
+        Some(input),
+    )
+    .await;
+    assert_eq!(plan.0, StatusCode::CREATED, "{}", plan.1);
+    let plan_id = plan.1["id"].as_str().unwrap();
+    // Policy revisions cannot retroactively permit a larger margin in a pinned plan.
+    let mut relaxed = policy.clone();
+    relaxed["platform_margin_cap_bps"] = json!(2000);
+    relaxed["limits"][0]["daily_max_minor"] = json!("150000");
+    assert_eq!(call(&app,"POST","/v1/merchants/commands",Some(&reviewer),Some("configure"),Some(json!({"kind":"configure","expected_revision":2,"policy":relaxed,"reason_ref":"contract-update"}))).await.0,StatusCode::CREATED);
+    assert_eq!(call(&app,"POST",&format!("/v1/settlement/plans/{plan_id}/adjustments"),Some(&settlement),Some("excess-adjust"),Some(json!({"from_component_id":supplier_component,"to_component_id":margin_component,"amount_minor":"1000","evidence_ref":"margin-test"}))).await.0,StatusCode::CONFLICT);
+
+    let route = Route {
+        id: Uuid::new_v4(),
+        tenant_id: t,
+        account_ref: "fixture-merchant".into(),
+        manifest: Manifest {
+            protocol_version: VERSION,
+            adapter: "test-only".into(),
+            environment: Environment::Sandbox,
+            capabilities: [
+                OperationKind::Authorize,
+                OperationKind::Capture,
+                OperationKind::Cancel,
+            ]
+            .into_iter()
+            .map(|kind| Capability {
+                action: kind.into(),
+                method: Method::Card,
+                currency: Currency::Usd,
+                minimum: MinorUnits::new(1).unwrap(),
+                maximum: MinorUnits::new(200000).unwrap(),
+                partial: kind == OperationKind::Capture,
+                lookup: true,
+            })
+            .collect(),
+        },
+    };
+    providers::register(&admin, &route).await.unwrap();
+    configure_routing(&admin, &route, 100).await;
+    let adapter = Confirmed(route.clone());
+    let cmd_path = format!("/v1/payment-intents/{intent}/lifecycle/commands");
+    let trace = || Trace {
+        correlation_id: Uuid::new_v4(),
+        request_id: Uuid::new_v4(),
+    };
+    let auth_cmd = call(
+        &app,
+        "POST",
+        &cmd_path,
+        Some(&payment_op),
+        Some("authorize"),
+        Some(json!({"kind":"authorize"})),
+    )
+    .await;
+    assert_eq!(auth_cmd.0, StatusCode::ACCEPTED, "{}", auth_cmd.1);
+    let decision = plan_test(&app, intent, &payment_op, "routing", vec![]).await;
+    let auth_result = adapter_engine::dispatch(
+        &runtime,
+        &adapter,
+        Execution {
+            principal: p,
+            intent,
+            operation: auth_cmd.1["last_operation"]["id"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap(),
+            method: Method::Card,
+            routing_decision_id: Some(decision.id),
+            trace: trace(),
+        },
+        Some(
+            routing::RoutedInstrument::new(
+                route.id,
+                decision.id,
+                InstrumentRef::new("pm_fixture".into()).unwrap(),
+            )
+            .unwrap(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(auth_result.status, Status::Authorized);
+    // Gross authorization claims are independently fenced, even after a newly lowered policy.
+    let mut cap_tx = runtime.begin().await.unwrap();
+    sqlx::query("SELECT set_config('kepler.tenant_id',$1,true)")
+        .bind(t.to_string())
+        .execute(&mut *cap_tx)
+        .await
+        .unwrap();
+    let err = sqlx::query(
+        "SELECT kepler_payments.merchant_check_limit($1,'USD',75000,true,clock_timestamp())",
+    )
+    .bind(t)
+    .execute(&mut *cap_tx)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        err.as_database_error().unwrap().code().as_deref(),
+        Some("23514")
+    );
+    cap_tx.rollback().await.unwrap();
+
+    let capture_cmd = call(
+        &app,
+        "POST",
+        &cmd_path,
+        Some(&payment_op),
+        Some("capture"),
+        Some(json!({"kind":"capture","money":{"currency":"USD","amount_minor":"100000"}})),
+    )
+    .await;
+    assert_eq!(capture_cmd.0, StatusCode::ACCEPTED, "{}", capture_cmd.1);
+    let operation: Uuid = capture_cmd.1["last_operation"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let state = adapter_engine::dispatch(
+        &runtime,
+        &adapter,
+        Execution {
+            principal: p,
+            intent,
+            operation,
+            method: Method::Card,
+            routing_decision_id: None,
+            trace: trace(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(state.status, Status::Captured);
+    let capture_id:Uuid=sqlx::query_scalar("SELECT id FROM kepler_payments.payment_lifecycle_events WHERE tenant_id=$1 AND intent_id=$2 AND operation_id=$3 AND event_type='provider_evidence'").bind(t).bind(intent).bind(operation).fetch_one(&admin).await.unwrap();
+    let fund = call(
+        &app,
+        "POST",
+        &format!("/v1/settlement/plans/{plan_id}/funding"),
+        Some(&settlement),
+        Some("fund"),
+        Some(json!({"capture_event_id":capture_id})),
+    )
+    .await;
+    assert_eq!(fund.0, StatusCode::CREATED, "{}", fund.1);
+    let report = call(
+        &app,
+        "GET",
+        "/v1/partners/self/report",
+        Some(token_a),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(report.0, StatusCode::OK, "{}", report.1);
+    assert_eq!(report.1["positions"][0]["accrued_minor"], "90000");
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            "/v1/partners/self/report",
+            Some(token_b),
+            None,
+            None
+        )
+        .await
+        .1["positions"],
+        json!([])
+    );
+    let feed = call(
+        &app,
+        "GET",
+        "/v1/partners/self/events",
+        Some(token_a),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(feed.0, StatusCode::OK, "{}", feed.1);
+    assert_eq!(feed.1["events"].as_array().unwrap().len(), 2, "{}", feed.1);
+    assert_eq!(feed.1["events"][0]["sequence"], 1);
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            "/v1/partners/self/events",
+            Some(token_b),
+            None,
+            None
+        )
+        .await
+        .1["events"],
+        json!([])
+    );
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            &format!("/v1/partners/{partner_b}/report"),
+            Some(token_a),
+            None,
+            None
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let ret=call(&app,"POST","/v1/refunds",Some(&refund_op),Some("return"),Some(json!({"intent_id":intent,"money":{"currency":"USD","amount_minor":"1000"},"shares":[{"component_id":supplier_component,"amount_minor":"1000"}],"loss_account_id":null,"reason_ref":"refund-test","opening_evidence":null}))).await;
+    assert_eq!(ret.0, StatusCode::CREATED, "{}", ret.1);
+    let case_path = format!("/v1/returns/{}/commands", ret.1["id"].as_str().unwrap());
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &case_path,
+            Some(&refund_approver),
+            Some("approve-return"),
+            Some(json!({"kind":"approve"}))
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &case_path,
+            Some(&refund_op),
+            Some("claim-return"),
+            Some(json!({"kind":"claim"}))
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    let now: chrono::DateTime<chrono::Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    let completed=call(&app,"POST",&case_path,Some(&refund_recorder),Some("confirm-return"),Some(json!({"kind":"succeed","evidence":{"route_id":route.id,"payment_ref":auth_result.authorization_provider_id,"external_ref":"fixture-merchant-refund","evidence_ref":"fixture-merchant-evidence","money":{"currency":"USD","amount_minor":"1000"},"observed_at":now}}))).await;
+    assert_eq!(completed.0, StatusCode::CREATED, "{}", completed.1);
+    let report = call(
+        &app,
+        "GET",
+        "/v1/partners/self/report",
+        Some(token_a),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(report.1["positions"][0]["returned_liability_minor"], "1000");
+    assert_eq!(report.1["positions"][0]["free_liability_minor"], "89000");
+    let events = call(
+        &app,
+        "GET",
+        "/v1/partners/self/events?after=2",
+        Some(token_a),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(events.0, StatusCode::OK, "{}", events.1);
+    assert_eq!(events.1["events"].as_array().unwrap().len(), 4);
+    assert!(events.1["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["kind"] == "return_changed"));
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            "/v1/partners/self/events",
+            Some(token_b),
+            None,
+            None
+        )
+        .await
+        .1["events"],
+        json!([])
+    );
+    let day = now.date_naive();
+    let merchant_report = call(
+        &app,
+        "GET",
+        &format!(
+            "/v1/merchants/report?from={day}&until={}",
+            day.succ_opt().unwrap()
+        ),
+        Some(&reader),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(merchant_report.0, StatusCode::OK, "{}", merchant_report.1);
+    let totals = &merchant_report.1["totals"][0];
+    assert_eq!(totals["drafted_minor"], "175000");
+    assert_eq!(totals["captured_minor"], "100000");
+    assert_eq!(totals["refunded_minor"], "1000");
+    let (_, analyst) = credential(&admin, t, "financial_analyst").await;
+    let intelligence = call(
+        &app,
+        "GET",
+        &format!(
+            "/v1/financial-intelligence/summary?from={day}&until={}",
+            day.succ_opt().unwrap()
+        ),
+        Some(&analyst),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(intelligence.0, StatusCode::OK, "{}", intelligence.1);
+    let projected = &intelligence.1["totals"][0];
+    for field in [
+        "drafted_minor",
+        "captured_minor",
+        "refunded_minor",
+        "partner_paid_minor",
+        "dispute_debited_minor",
+        "dispute_recovered_minor",
+    ] {
+        assert_eq!(projected[field], totals[field]);
+    }
+    assert_eq!(projected["gross_platform_margin_allocated_minor"], "10000");
+    assert_eq!(projected["gross_processor_fee_allocated_minor"], "0");
+    let amount = |name: &str| projected[name].as_str().unwrap().parse::<u128>().unwrap();
+    assert_eq!(
+        amount("current_partner_liability_minor"),
+        amount("current_partner_reserved_minor")
+            + amount("current_partner_refund_held_minor")
+            + amount("current_partner_unreserved_minor")
+    );
+    // Revoking and attempting to change a partner credential scope are separately fenced.
+    assert!(sqlx::query(
+        "UPDATE kepler_payments.service_credentials SET partner_id=$1 WHERE id=$2"
+    )
+    .bind(partner_a)
+    .bind(cid_b)
+    .execute(&admin)
+    .await
+    .is_err());
+    sqlx::query(
+        "UPDATE kepler_payments.service_credentials SET revoked_at=clock_timestamp() WHERE id=$1",
+    )
+    .bind(cid_b)
+    .execute(&admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        call(&app, "GET", "/v1/partners/self", Some(token_b), None, None)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/v1/merchants/commands",
+            Some(&reviewer),
+            Some("suspend"),
+            Some(json!({"kind":"suspend","expected_revision":3,"reason_ref":"review-hold"}))
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/v1/payment-intents",
+            Some(&writer),
+            Some("suspended"),
+            Some(draft("1"))
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            "/v1/payment-intents",
+            Some(&writer),
+            Some("main-draft"),
+            Some(first)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    // No partner scope can see the merchant or a sibling organization at the DB layer.
+    let mut tx = runtime.begin().await.unwrap();
+    sqlx::query(
+        "SELECT set_config('kepler.tenant_id',$1,true),set_config('kepler.partner_id',$2,true)",
+    )
+    .bind(t.to_string())
+    .bind(partner_a.to_string())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM kepler_payments.organization_current")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(count, 1);
+    tx.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn checkout_session_and_financial_intelligence_are_tenant_scoped() {
+    use kepler_payments_domain::{Currency, MinorUnits};
+    use kepler_payments_protocol::{
+        Action, Capability, Environment, Manifest, Method, Route, VERSION,
+    };
+    let admin = pool("ADMIN_DATABASE_URL").await;
+    let runtime = pool("DATABASE_URL").await;
+    db::verify_runtime(&runtime).await.unwrap();
+    let app = http::router(runtime);
+    let t = tenant(&admin).await;
+    let other_t = tenant(&admin).await;
+    let (_, writer) = credential(&admin, t, "intent_writer").await;
+    let (_, operator) = credential(&admin, t, "checkout_operator").await;
+    let (_, reader) = credential(&admin, t, "checkout_reader").await;
+    let (_, analyst) = credential(&admin, t, "financial_analyst").await;
+    let (_, payment) = credential(&admin, t, "payment_operator").await;
+    let (_, foreign) = credential(&admin, other_t, "checkout_reader").await;
+    let (_, foreign_analyst) = credential(&admin, other_t, "financial_analyst").await;
+    let draft = call(
+        &app,
+        "POST",
+        "/v1/payment-intents",
+        Some(&writer),
+        Some("checkout-draft"),
+        Some(json!({"booking_id":Uuid::new_v4(),"money":{"currency":"USD","amount_minor":"1500"}})),
+    )
+    .await;
+    assert_eq!(draft.0, StatusCode::CREATED, "{}", draft.1);
+    let intent = draft.1["id"].as_str().unwrap();
+    let req = json!({"intent_id":intent,"country":"UZ","require_partial_capture":false,"max_risk_bps":1000});
+    let endpoint = "/v1/checkout-sessions";
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            endpoint,
+            Some(&reader),
+            Some("denied"),
+            Some(req.clone())
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (one, two) = tokio::join!(
+        call(
+            &app,
+            "POST",
+            endpoint,
+            Some(&operator),
+            Some("session"),
+            Some(req.clone())
+        ),
+        call(
+            &app,
+            "POST",
+            endpoint,
+            Some(&operator),
+            Some("session"),
+            Some(req.clone())
+        )
+    );
+    assert!(
+        (one.0 == StatusCode::CREATED && two.0 == StatusCode::OK)
+            || (one.0 == StatusCode::OK && two.0 == StatusCode::CREATED)
+    );
+    assert_eq!(one.1, two.1);
+    let sid = one.1["id"].as_str().unwrap();
+    assert_eq!(one.1["money"]["amount_minor"], "1500");
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            endpoint,
+            Some(&operator),
+            Some("other-key"),
+            Some(req.clone())
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let mut changed = req.clone();
+    changed["country"] = json!("SA");
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            endpoint,
+            Some(&operator),
+            Some("session"),
+            Some(changed)
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let session = format!("{endpoint}/{sid}");
+    let methods = format!("{session}/payment-methods");
+    assert_eq!(
+        call(&app, "GET", &session, Some(&foreign), None, None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(&app, "GET", &session, Some(&reader), None, None)
+            .await
+            .1["status"],
+        "open"
+    );
+    let empty = call(&app, "GET", &methods, Some(&reader), None, None).await;
+    assert_eq!(empty.0, StatusCode::OK, "{}", empty.1);
+    assert_eq!(empty.1["methods"], json!([]));
+    let route = Route {
+        id: Uuid::new_v4(),
+        tenant_id: t,
+        account_ref: "checkout-fixture".into(),
+        manifest: Manifest {
+            protocol_version: VERSION,
+            adapter: "checkout-fixture".into(),
+            environment: Environment::Sandbox,
+            capabilities: [Action::Authorize, Action::Capture, Action::Cancel]
+                .into_iter()
+                .map(|action| Capability {
+                    action,
+                    method: Method::Card,
+                    currency: Currency::Usd,
+                    minimum: MinorUnits::new(1).unwrap(),
+                    maximum: MinorUnits::new(10000).unwrap(),
+                    partial: false,
+                    lookup: true,
+                })
+                .collect(),
+        },
+    };
+    kepler_payments_service::providers::register(&admin, &route)
+        .await
+        .unwrap();
+    configure_routing(&admin, &route, 100).await;
+    let offered = call(&app, "GET", &methods, Some(&reader), None, None).await;
+    assert_eq!(offered.0, StatusCode::OK, "{}", offered.1);
+    assert_eq!(offered.1["methods"], json!(["card"]));
+    kepler_payments_service::providers::disable(&admin, t, route.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        call(&app, "GET", &methods, Some(&reader), None, None)
+            .await
+            .1["methods"],
+        json!([])
+    );
+    let command = call(
+        &app,
+        "POST",
+        &format!("/v1/payment-intents/{intent}/lifecycle/commands"),
+        Some(&payment),
+        Some("authorize"),
+        Some(json!({"kind":"authorize"})),
+    )
+    .await;
+    assert_eq!(command.0, StatusCode::ACCEPTED, "{}", command.1);
+    assert_eq!(
+        call(&app, "GET", &session, Some(&reader), None, None)
+            .await
+            .1["status"],
+        "payment_started"
+    );
+    assert_eq!(
+        call(&app, "GET", &methods, Some(&reader), None, None)
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            endpoint,
+            Some(&operator),
+            Some("session"),
+            Some(req)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let day = chrono::Utc::now().date_naive();
+    let report = format!(
+        "/v1/financial-intelligence/summary?from={}&until={}",
+        day - chrono::Duration::days(1),
+        day + chrono::Duration::days(1)
+    );
+    let result = call(&app, "GET", &report, Some(&analyst), None, None).await;
+    assert_eq!(result.0, StatusCode::OK, "{}", result.1);
+    assert_eq!(result.1["tenant_id"], json!(t));
+    assert_eq!(result.1["totals"][0]["drafted_minor"], "1500");
+    assert_eq!(result.1["totals"][0]["captured_minor"], "0");
+    assert_eq!(
+        call(&app, "GET", &report, Some(&foreign_analyst), None, None)
+            .await
+            .1["totals"],
+        json!([])
+    );
+    assert_eq!(
+        call(&app, "GET", &report, Some(&operator), None, None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert!(sqlx::query(
+        "UPDATE kepler_payments.checkout_sessions SET country='SA' WHERE tenant_id=$1"
+    )
+    .bind(t)
+    .execute(&admin)
+    .await
+    .is_err());
+    assert!(
+        sqlx::query("DELETE FROM kepler_payments.checkout_sessions WHERE tenant_id=$1")
+            .bind(t)
+            .execute(&admin)
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn risk_review_and_velocity_fence_dispatch() {
+    use kepler_payments_domain::{Currency, MinorUnits, Role};
+    use kepler_payments_protocol::risk::Policy;
+    use kepler_payments_service::{
+        auth::Principal,
+        lifecycle::{self, Trace},
+        risk,
+    };
+    let admin = pool("ADMIN_DATABASE_URL").await;
+    let runtime = pool("DATABASE_URL").await;
+    let app = http::router(runtime.clone());
+    let t = tenant(&admin).await;
+    let other = tenant(&admin).await;
+    let (_, writer) = credential(&admin, t, "intent_writer").await;
+    let (_, operator) = credential(&admin, t, "payment_operator").await;
+    let (actor, _) = credential(&admin, t, "payment_executor").await;
+    let (_, reviewer) = credential(&admin, t, "risk_reviewer").await;
+    let (_, approver) = credential(&admin, t, "risk_approver").await;
+    let (_, auditor) = credential(&admin, t, "financial_auditor").await;
+    let (_, foreign) = credential(&admin, other, "financial_auditor").await;
+    let p = Principal {
+        tenant_id: t,
+        actor_id: actor,
+        role: Role::PaymentExecutor,
+    };
+    let trace = Trace {
+        correlation_id: Uuid::new_v4(),
+        request_id: Uuid::new_v4(),
+    };
+    risk::publish_policy(
+        &admin,
+        t,
+        &Policy {
+            currency: Currency::Usd,
+            max_authorize_minor: MinorUnits::new(100).unwrap(),
+            hourly_authorize_minor: MinorUnits::new(100).unwrap(),
+            hourly_authorize_count: 1,
+        },
+    )
+    .await
+    .unwrap();
+    let mut intents = Vec::new();
+    for i in 0..2 {
+        let (status,draft,_)=call(&app,"POST","/v1/payment-intents",Some(&writer),Some(&format!("risk-intent-{i}")),Some(json!({"booking_id":Uuid::new_v4(),"money":{"currency":"USD","amount_minor":"100"}}))).await;
+        assert_eq!(status, StatusCode::CREATED, "{draft}");
+        let id = Uuid::parse_str(draft["id"].as_str().unwrap()).unwrap();
+        let (status, command, _) = call(
+            &app,
+            "POST",
+            &format!("/v1/payment-intents/{id}/lifecycle/commands"),
+            Some(&operator),
+            Some("auth"),
+            Some(json!({"kind":"authorize"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{command}");
+        intents.push((
+            id,
+            Uuid::parse_str(command["last_operation"]["id"].as_str().unwrap()).unwrap(),
+        ));
+    }
+    let (id, op) = intents[0];
+    let path = format!("/v1/payment-intents/{id}/risk/reviews");
+    let hold = json!({"action":"hold","reason":"compliance_review","expected_revision":0});
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &path,
+            Some(&reviewer),
+            Some("hold"),
+            Some(hold.clone())
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &path,
+            Some(&reviewer),
+            Some("hold"),
+            Some(hold)
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert!(matches!(
+        lifecycle::claim(&runtime, p, id, op, "test-risk-route", trace).await,
+        Err(db::StoreError::StateConflict)
+    ));
+    let release = json!({"action":"release","reason":"review_completed","expected_revision":1});
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &path,
+            Some(&reviewer),
+            Some("release"),
+            Some(release.clone())
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &path,
+            Some(&approver),
+            Some("release"),
+            Some(release)
+        )
+        .await
+        .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        call(&app, "GET", &path, Some(&foreign), None, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(&app, "GET", &path, Some(&auditor), None, None)
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            &format!("/v1/audit/payment-intents/{id}"),
+            Some(&auditor),
+            None,
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (id2, op2) = intents[1];
+    let (a, b) = tokio::join!(
+        lifecycle::claim(&runtime, p, id, op, "test-risk-route", trace),
+        lifecycle::claim(&runtime, p, id2, op2, "test-risk-route", trace)
+    );
+    assert_eq!(a.is_ok() as usize + b.is_ok() as usize, 1);
+    assert!(
+        matches!(a, Ok(_) | Err(db::StoreError::StateConflict))
+            && matches!(b, Ok(_) | Err(db::StoreError::StateConflict))
+    );
+    assert!(sqlx::query(
+        "UPDATE kepler_payments.risk_reviews SET reason='risk_anomaly' WHERE tenant_id=$1"
+    )
+    .bind(t)
+    .execute(&admin)
+    .await
+    .is_err());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM kepler_payments.ledger_journals WHERE tenant_id=$1"
+        )
+        .bind(t)
+        .fetch_one(&admin)
+        .await
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn capture_reconciliation_import_is_immutable_and_scoped() {
+    use kepler_payments_domain::{lifecycle::OperationKind, Currency, MinorUnits};
+    use kepler_payments_protocol::*;
+    let admin = pool("ADMIN_DATABASE_URL").await;
+    let runtime = pool("DATABASE_URL").await;
+    let app = http::router(runtime);
+    let t = tenant(&admin).await;
+    let other = tenant(&admin).await;
+    let (_, importer) = credential(&admin, t, "reconciliation_importer").await;
+    let (_, auditor) = credential(&admin, t, "financial_auditor").await;
+    let (_, foreign) = credential(&admin, other, "financial_auditor").await;
+    let route = Route {
+        id: Uuid::new_v4(),
+        tenant_id: t,
+        account_ref: "risk-fixture".into(),
+        manifest: Manifest {
+            protocol_version: VERSION,
+            adapter: "test-only".into(),
+            environment: Environment::Sandbox,
+            capabilities: [
+                OperationKind::Authorize,
+                OperationKind::Capture,
+                OperationKind::Cancel,
+            ]
+            .into_iter()
+            .map(|kind| Capability {
+                action: kind.into(),
+                method: Method::Card,
+                currency: Currency::Usd,
+                minimum: MinorUnits::new(1).unwrap(),
+                maximum: MinorUnits::new(1000).unwrap(),
+                partial: false,
+                lookup: true,
+            })
+            .collect(),
+        },
+    };
+    kepler_payments_service::providers::register(&admin, &route)
+        .await
+        .unwrap();
+    let now = chrono::DateTime::from_timestamp_micros(
+        (chrono::Utc::now() - chrono::Duration::seconds(10)).timestamp_micros(),
+    )
+    .unwrap();
+    let req = json!({"route_id":route.id,"statement_ref":"statement-1","source_sha256":"a".repeat(64),"from_at":now-chrono::Duration::hours(1),"until_at":now,"captures":[{"operation_id":Uuid::new_v4(),"provider_operation_id":"external-1","money":{"currency":"USD","amount_minor":"100"}}]});
+    let path = "/v1/reconciliation/captures";
+    let mut invalid = req.clone();
+    invalid["from_at"] = json!(now - chrono::Duration::hours(1) + chrono::Duration::nanoseconds(1));
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        path,
+        Some(&importer),
+        Some("submicro"),
+        Some(invalid),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            path,
+            Some(&auditor),
+            Some("import"),
+            Some(req.clone())
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, report, _) = call(
+        &app,
+        "POST",
+        path,
+        Some(&importer),
+        Some("import"),
+        Some(req.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{report}");
+    assert_eq!(report["rows"][0]["status"], "missing_internal");
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            path,
+            Some(&importer),
+            Some("import"),
+            Some(req.clone())
+        )
+        .await
+        .1,
+        report
+    );
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            path,
+            Some(&importer),
+            Some("other-key"),
+            Some(req)
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let read = format!("{path}/{}", report["id"].as_str().unwrap());
+    assert_eq!(
+        call(&app, "GET", &read, Some(&auditor), None, None).await.1,
+        report
+    );
+    assert_eq!(
+        call(&app, "GET", &read, Some(&foreign), None, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert!(sqlx::query(
+        "DELETE FROM kepler_payments.capture_reconciliation_reports WHERE tenant_id=$1"
+    )
+    .bind(t)
+    .execute(&admin)
+    .await
+    .is_err());
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM kepler_payments.ledger_journals WHERE tenant_id=$1"
+        )
+        .bind(t)
+        .fetch_one(&admin)
+        .await
+        .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn authenticated_request_limit_is_atomic() {
+    let admin = pool("ADMIN_DATABASE_URL").await;
+    let runtime = pool("DATABASE_URL").await;
+    let t = tenant(&admin).await;
+    let (id, token) = credential(&admin, t, "intent_reader").await;
+    // Future minute avoids flaky boundary rollover in this disposable fixture only.
+    sqlx::query("INSERT INTO kepler_payments.request_rate_buckets(tenant_id,actor_id,minute_at,used) VALUES($1,$2,date_trunc('minute',clock_timestamp())+interval '1 minute',599)").bind(t).bind(id).execute(&admin).await.unwrap();
+    let app = http::router(runtime);
+    let (a, b) = tokio::join!(
+        call(&app, "GET", "/v1/context", Some(&token), None, None),
+        call(&app, "GET", "/v1/context", Some(&token), None, None)
+    );
+    assert_eq!(
+        (a.0 == StatusCode::OK) as usize + (b.0 == StatusCode::OK) as usize,
+        1
+    );
+    assert_eq!(
+        (a.0 == StatusCode::TOO_MANY_REQUESTS) as usize
+            + (b.0 == StatusCode::TOO_MANY_REQUESTS) as usize,
+        1
+    );
+}
+
+// Bounded synthetic load: 128 draft requests with 32 distinct keys, no provider calls.
+// The test asserts financial/idempotency invariants, not an arbitrary production TPS target.
+#[tokio::test]
+async fn production_readiness_bounded_concurrent_drafts() {
+    let admin = pool("ADMIN_DATABASE_URL").await;
+    let runtime = pool("DATABASE_URL").await;
+    let app = http::router(runtime);
+    let t = tenant(&admin).await;
+    let other = tenant(&admin).await;
+    let (_, writer) = credential(&admin, t, "intent_writer").await;
+    let (_, outsider) = credential(&admin, other, "intent_reader").await;
+    let requests: Vec<_> = (0..32)
+        .map(|i| {
+            (
+                format!("readiness-{i}"),
+                json!({"booking_id":Uuid::new_v4(),"money":{"amount_minor":"1500","currency":"USD"}}),
+            )
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    let ids = tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        let mut ids = std::collections::BTreeMap::new();
+        let mut created = 0;
+        // Four groups of four requests each per batch; all four share a key and payload.
+        for batch in requests.chunks(4) {
+            let mut jobs = Vec::new();
+            for (key, payload) in batch {
+                for _ in 0..4 {
+                    let app = app.clone();
+                    let writer = writer.clone();
+                    let key = key.clone();
+                    let payload = payload.clone();
+                    jobs.push(tokio::spawn(async move {
+                        let result = call(
+                            &app,
+                            "POST",
+                            "/v1/payment-intents",
+                            Some(&writer),
+                            Some(&key),
+                            Some(payload),
+                        )
+                        .await;
+                        (key, result.0, result.1)
+                    }));
+                }
+            }
+            for job in jobs {
+                let (key, status, body) = job.await.unwrap();
+                assert!(matches!(status, StatusCode::CREATED | StatusCode::OK));
+                if status == StatusCode::CREATED {
+                    created += 1;
+                }
+                assert_eq!(body["status"], "draft");
+                let id = Uuid::parse_str(body["id"].as_str().unwrap()).unwrap();
+                if let Some(prior) = ids.insert(key, id) {
+                    assert_eq!(prior, id);
+                }
+            }
+        }
+        assert_eq!(created, 32);
+        ids
+    })
+    .await
+    .expect("bounded CI workload exceeded 120 seconds");
+    assert_eq!(ids.len(), 32);
+    assert_eq!(
+        ids.values()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        32
+    );
+    let id = ids.values().next().unwrap();
+    assert_eq!(
+        call(
+            &app,
+            "GET",
+            &format!("/v1/payment-intents/{id}"),
+            Some(&outsider),
+            None,
+            None,
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM kepler_payments.payment_intents WHERE tenant_id=$1),
+                (SELECT count(*) FROM kepler_payments.idempotency_records WHERE tenant_id=$1),
+                (SELECT count(*) FROM kepler_payments.audit_events WHERE tenant_id=$1),
+                (SELECT count(*) FROM kepler_payments.outbox_events WHERE tenant_id=$1),
+                (SELECT count(*) FROM kepler_payments.ledger_journals WHERE tenant_id=$1)",
+    )
+    .bind(t)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(counts, (32, 32, 32, 32, 0));
+    eprintln!(
+        "128 synthetic requests elapsed_ms={}",
+        started.elapsed().as_millis()
     );
 }

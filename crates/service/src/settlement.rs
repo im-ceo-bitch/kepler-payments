@@ -124,7 +124,7 @@ async fn finish<T>(tx: Tx<'_>, value: T, replayed: bool) -> Result<(T, bool), St
     Ok((value, replayed))
 }
 async fn positions(tx: &mut Tx<'_>, tenant: Uuid, plan: Uuid) -> Result<Vec<Position>, StoreError> {
-    let rows=sqlx::query_scalar::<_,Json<Position>>("SELECT jsonb_build_object('component_id',component_id,'budget_minor',budget::text,'accrued_minor',accrued::text,'reserved_minor',reserved::text,'paid_minor',paid::text,'eligible',eligible) FROM kepler_payments.settlement_positions WHERE tenant_id=$1 AND plan_id=$2 ORDER BY component_id").bind(tenant).bind(plan).fetch_all(&mut **tx).await?;
+    let rows=sqlx::query_scalar::<_,Json<Position>>("SELECT jsonb_build_object('component_id',component_id,'budget_minor',budget::text,'accrued_minor',accrued::text,'reserved_minor',reserved::text,'paid_minor',paid::text,'refund_reserved_minor',r.liability_held::text,'returned_liability_minor',r.liability_returned::text,'eligible',eligible) FROM kepler_payments.settlement_positions s JOIN kepler_payments.refund_capacity r USING(tenant_id,plan_id,component_id,currency) WHERE tenant_id=$1 AND plan_id=$2 ORDER BY component_id").bind(tenant).bind(plan).fetch_all(&mut **tx).await?;
     Ok(rows.into_iter().map(|Json(v)| v).collect())
 }
 pub async fn get_plan(pool: &PgPool, p: Principal, id: Uuid) -> Result<PlanView, StoreError> {
@@ -227,6 +227,140 @@ fn component(plan: &Plan, id: Uuid) -> Result<&ComponentInput, StoreError> {
         .map(|v| &v.definition)
         .ok_or(StoreError::NotFound)
 }
+#[derive(sqlx::FromRow)]
+struct CaptureRow {
+    capture_event_id: Uuid,
+    operation_id: Uuid,
+    sequence: i64,
+    observed_at: chrono::DateTime<chrono::Utc>,
+    snapshot: Json<Snapshot>,
+    registered: bool,
+    funding_id: Option<Uuid>,
+    journal_id: Option<Uuid>,
+    funding_plan_id: Option<Uuid>,
+    funding_currency: Option<String>,
+    funding_amount: Option<i64>,
+}
+impl CaptureRow {
+    fn evidence(self, plan: &Plan) -> Result<CaptureEvidence, StoreError> {
+        let snapshot = self.snapshot.0;
+        let op = snapshot
+            .last_operation
+            .filter(|o| {
+                snapshot.intent_id == plan.intent_id
+                    && snapshot.revision == self.sequence
+                    && o.id == self.operation_id
+                    && o.kind == OperationKind::Capture
+                    && o.phase == Phase::Succeeded
+                    && o.money.currency == plan.money.currency
+            })
+            .ok_or(StoreError::Database)?;
+        let allocation = if self.funding_id.is_some() {
+            if !self.registered
+                || self.funding_plan_id != Some(plan.id)
+                || self.funding_currency.as_deref() != Some(op.money.currency.code())
+                || self.funding_amount != Some(op.money.amount_minor.get())
+            {
+                return Err(StoreError::Database);
+            }
+            CaptureAllocation::Allocated
+        } else if self.registered {
+            CaptureAllocation::Unallocated
+        } else {
+            CaptureAllocation::Unregistered
+        };
+        let evidence = CaptureEvidence {
+            capture_event_id: self.capture_event_id,
+            operation_id: self.operation_id,
+            sequence: self.sequence,
+            observed_at: self.observed_at,
+            money: op.money,
+            allocation,
+            funding_id: self.funding_id,
+            journal_id: self.journal_id,
+        };
+        if !evidence.valid() {
+            return Err(StoreError::Database);
+        }
+        Ok(evidence)
+    }
+}
+/// Shared predicate for discovery and the actual funding command. No provider
+/// secrets/references leave the service. The persisted dispatch and recovery
+/// job must belong to the same tenant, intent, operation and pinned route.
+async fn capture_rows(
+    tx: &mut Tx<'_>,
+    tenant: Uuid,
+    plan: &Plan,
+    event: Option<Uuid>,
+    after: i64,
+    limit: i64,
+) -> Result<Vec<CaptureEvidence>, StoreError> {
+    let rows = sqlx::query_as::<_,CaptureRow>(
+        "SELECT e.id AS capture_event_id,e.operation_id,e.sequence,e.created_at AS observed_at,e.snapshot,
+           EXISTS(SELECT 1 FROM kepler_payments.provider_intent_bindings b
+             JOIN kepler_payments.reconciliation_jobs j ON j.tenant_id=b.tenant_id AND j.intent_id=b.intent_id AND j.route_id=b.route_id
+             JOIN kepler_payments.payment_lifecycle_events c ON c.tenant_id=b.tenant_id AND c.intent_id=b.intent_id
+               AND c.operation_id=j.operation_id AND c.provider_route=b.route_id::text AND c.event_type='dispatch_claimed'
+             WHERE b.tenant_id=e.tenant_id AND b.intent_id=e.intent_id AND b.route_id::text=e.provider_route
+               AND j.operation_id=e.operation_id AND c.sequence<e.sequence) AS registered,
+           f.id AS funding_id,f.journal_id,f.plan_id AS funding_plan_id,f.currency AS funding_currency,f.amount_minor AS funding_amount
+         FROM kepler_payments.payment_lifecycle_events e
+         LEFT JOIN kepler_payments.settlement_funding f ON f.tenant_id=e.tenant_id AND f.capture_event_id=e.id
+         WHERE e.tenant_id=$1 AND e.intent_id=$2 AND ($3::uuid IS NULL OR e.id=$3)
+          AND e.sequence>$4 AND e.event_type='provider_evidence'
+          AND e.snapshot#>>'{last_operation,kind}'='capture' AND e.snapshot#>>'{last_operation,phase}'='succeeded'
+         ORDER BY e.sequence LIMIT $5"
+    ).bind(tenant).bind(plan.intent_id).bind(event).bind(after).bind(limit).fetch_all(&mut **tx).await?;
+    rows.into_iter().map(|row| row.evidence(plan)).collect()
+}
+
+pub async fn capture_evidence(
+    pool: &PgPool,
+    p: Principal,
+    plan_id: Uuid,
+    after: i64,
+    limit: u32,
+) -> Result<CaptureEvidencePage, StoreError> {
+    reader(p)?;
+    if plan_id.is_nil() || after < 0 || !(1..=100).contains(&limit) {
+        return Err(StoreError::Invalid);
+    }
+    // Same lock order as create_plan/fund. No claims, journal writes, bank I/O,
+    // or changes to delivery state. The next command revalidates independently.
+    let mut tx = locked(pool, p).await?;
+    let plan: Plan = load(&mut tx, p.tenant_id, PLAN, plan_id).await?;
+    let mut entries = capture_rows(
+        &mut tx,
+        p.tenant_id,
+        &plan,
+        None,
+        after,
+        i64::from(limit) + 1,
+    )
+    .await?;
+    let has_more = entries.len() > limit as usize;
+    if has_more {
+        entries.pop();
+    }
+    let page = CaptureEvidencePage {
+        plan_id: plan.id,
+        intent_id: plan.intent_id,
+        currency: plan.money.currency,
+        next_after: if has_more {
+            entries.last().map(|e| e.sequence)
+        } else {
+            None
+        },
+        entries,
+    };
+    if !page.valid(plan_id, after, limit) {
+        return Err(StoreError::Database);
+    }
+    tx.commit().await?;
+    Ok(page)
+}
+
 pub async fn fund(
     pool: &PgPool,
     p: Principal,
@@ -247,26 +381,21 @@ pub async fn fund(
         return finish(tx, v, true).await;
     }
     let plan: Plan = load(&mut tx, tenant, PLAN, plan_id).await?;
-    let Json(snapshot)=sqlx::query_scalar::<_,Json<Snapshot>>("SELECT e.snapshot FROM kepler_payments.payment_lifecycle_events e JOIN kepler_payments.provider_intent_bindings b ON b.tenant_id=e.tenant_id AND b.intent_id=e.intent_id AND b.route_id::text=e.provider_route JOIN kepler_payments.reconciliation_jobs j ON j.tenant_id=e.tenant_id AND j.operation_id=e.operation_id AND j.route_id=b.route_id WHERE e.tenant_id=$1 AND e.intent_id=$2 AND e.id=$3 AND e.event_type='provider_evidence'")
-        .bind(tenant).bind(plan.intent_id).bind(req.capture_event_id).fetch_optional(&mut *tx).await?.ok_or(StoreError::StateConflict)?;
-    let op = snapshot
-        .last_operation
-        .filter(|v| {
-            v.kind == OperationKind::Capture
-                && v.phase == Phase::Succeeded
-                && v.money.currency == plan.money.currency
-        })
+    let capture = capture_rows(&mut tx, tenant, &plan, Some(req.capture_event_id), 0, 1)
+        .await?
+        .pop()
         .ok_or(StoreError::StateConflict)?;
-    let already:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM kepler_payments.settlement_funding WHERE tenant_id=$1 AND capture_event_id=$2)").bind(tenant).bind(req.capture_event_id).fetch_one(&mut *tx).await?;
-    if already {
-        return Err(StoreError::Conflict);
+    match capture.allocation {
+        CaptureAllocation::Allocated => return Err(StoreError::Conflict),
+        CaptureAllocation::Unregistered => return Err(StoreError::StateConflict),
+        CaptureAllocation::Unallocated => {}
     }
     let out_of_order:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM kepler_payments.payment_lifecycle_events e JOIN kepler_payments.payment_lifecycle_events n ON n.tenant_id=e.tenant_id AND n.intent_id=e.intent_id WHERE n.tenant_id=$1 AND n.id=$2 AND e.sequence<n.sequence AND e.event_type='provider_evidence' AND e.snapshot#>>'{last_operation,kind}'='capture' AND e.snapshot#>>'{last_operation,phase}'='succeeded' AND NOT EXISTS(SELECT 1 FROM kepler_payments.settlement_funding f WHERE f.tenant_id=e.tenant_id AND f.capture_event_id=e.id))").bind(tenant).bind(req.capture_event_id).fetch_one(&mut *tx).await?;
     if out_of_order {
         return Err(StoreError::StateConflict);
     }
     let shares = allocate(
-        op.money.amount_minor,
+        capture.money.amount_minor,
         &positions(&mut tx, tenant, plan_id).await?,
     )
     .map_err(|_| StoreError::StateConflict)?;
@@ -274,7 +403,7 @@ pub async fn fund(
         id: Uuid::new_v4(),
         plan_id,
         capture_event_id: req.capture_event_id,
-        money: op.money,
+        money: capture.money,
         shares,
         journal_id: Uuid::new_v4(),
         audit: stamp(&mut tx, p, trace).await?,

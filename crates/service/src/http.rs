@@ -90,6 +90,11 @@ impl IntoResponse for ApiError {
                 .headers_mut()
                 .insert("www-authenticate", HeaderValue::from_static("Bearer"));
         }
+        if self.status == StatusCode::TOO_MANY_REQUESTS {
+            response
+                .headers_mut()
+                .insert("retry-after", HeaderValue::from_static("60"));
+        }
         response
     }
 }
@@ -155,10 +160,22 @@ pub(crate) async fn principal(
     let token = one_header(headers, "authorization")
         .and_then(|v| v.strip_prefix("Bearer "))
         .ok_or_else(invalid)?;
-    auth::authenticate(pool, token).await.map_err(|e| match e {
+    let p = auth::authenticate(pool, token).await.map_err(|e| match e {
         AuthError::Invalid => invalid(),
         AuthError::Database => ApiError::store(ctx, StoreError::Database),
-    })
+    })?;
+    if !auth::consume_request_budget(pool, p)
+        .await
+        .map_err(|_| ApiError::store(ctx, StoreError::Database))?
+    {
+        return Err(ApiError::new(
+            ctx,
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limited",
+            "Authenticated request budget exhausted",
+        ));
+    }
+    Ok(p)
 }
 async fn live() -> Json<serde_json::Value> {
     Json(json!({"status":"ok"}))
@@ -169,11 +186,11 @@ async fn ready(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     match tokio::time::timeout(
         std::time::Duration::from_secs(3),
-        sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&s.pool),
+        db::verify_migration_history(&s.pool),
     )
     .await
     {
-        Ok(Ok(1)) => Ok(Json(json!({"status":"ok"}))),
+        Ok(Ok(())) => Ok(Json(json!({"status":"ok"}))),
         _ => Err(ApiError::store(ctx, StoreError::Database)),
     }
 }
@@ -279,6 +296,11 @@ pub fn router(pool: PgPool) -> Router {
         .merge(crate::routing_http::routes())
         .merge(crate::fx_http::routes())
         .merge(crate::settlement_http::routes())
+        .merge(crate::travel_http::routes())
+        .merge(crate::refund_http::routes())
+        .merge(crate::merchant_http::routes())
+        .merge(crate::checkout_http::routes())
+        .merge(crate::risk_http::routes())
         .fallback(not_found)
         .method_not_allowed_fallback(method_not_allowed)
         .layer(DefaultBodyLimit::max(16 * 1024))

@@ -22,3 +22,19 @@ mod fx_http;
 pub mod settlement;
 
 mod settlement_http;
+
+pub mod travel;
+mod travel_http;
+
+pub mod refund;
+mod refund_http;
+
+pub mod merchant;
+mod merchant_http;
+
+pub mod checkout;
+mod checkout_http;
+pub mod intelligence;
+
+pub mod risk;
+mod risk_http;

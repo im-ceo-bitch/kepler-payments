@@ -123,6 +123,31 @@ async fn plan(
         .map(Json)
         .map_err(|e| error(ctx, e))
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaptureQuery {
+    #[serde(default)]
+    after: i64,
+    #[serde(default = "capture_limit")]
+    limit: u32,
+}
+fn capture_limit() -> u32 {
+    25
+}
+async fn capture_evidence(
+    State(s): State<AppState>,
+    Extension(ctx): Extension<Context>,
+    headers: HeaderMap,
+    Path(value): Path<String>,
+    query: Result<Query<CaptureQuery>, QueryRejection>,
+) -> Result<Json<CaptureEvidencePage>, ApiError> {
+    let p = principal(&s.pool, &headers, ctx).await?;
+    let Query(q) = query.map_err(|_| ApiError::store(ctx, StoreError::Invalid))?;
+    settlement::capture_evidence(&s.pool, p, id(&value, ctx)?, q.after, q.limit)
+        .await
+        .map(Json)
+        .map_err(|e| error(ctx, e))
+}
 async fn fund(
     State(s): State<AppState>,
     Extension(ctx): Extension<Context>,
@@ -324,6 +349,10 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/v1/settlement/plans/{id}", get(plan))
         .route("/v1/settlement/plans/{id}/funding", post(fund))
+        .route(
+            "/v1/settlement/plans/{id}/funding-evidence",
+            get(capture_evidence),
+        )
         .route("/v1/settlement/plans/{id}/adjustments", post(adjust))
         .route("/v1/settlement/plans/{id}/releases", post(release))
         .route("/v1/settlement/funding/{id}", get(funding))

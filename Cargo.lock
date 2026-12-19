@@ -917,9 +917,11 @@ dependencies = [
 name = "kepler-payments-client"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "kepler-payments-domain",
  "kepler-payments-protocol",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "thiserror",

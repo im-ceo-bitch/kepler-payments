@@ -35,7 +35,10 @@ fn digest<T: Serialize>(req: &T) -> Result<[u8; 32], StoreError> {
     Ok(Sha256::digest(serde_json::to_vec(req).map_err(|_| StoreError::Invalid)?).into())
 }
 fn db_error(e: sqlx::Error) -> StoreError {
-    if e.as_database_error().and_then(|e| e.code()).as_deref() == Some("23505") {
+    if matches!(
+        e.as_database_error().and_then(|e| e.code()).as_deref(),
+        Some("23505" | "23514")
+    ) {
         StoreError::StateConflict
     } else {
         StoreError::Database

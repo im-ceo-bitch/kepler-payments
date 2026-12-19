@@ -1,0 +1,3 @@
+# Block 14 incremental update
+
+Base: exact overlay of stages 09, 10, 11, 12 and 13. Only changed/new files are included in the ZIP; extract over installed Block 13. No source files removed, no old migration modified. The new migration adds four tables and four roles, append-only review and capture reports, dispatch gates, audit immutability and authenticated request limits. Six API operations plus SDK methods. See SECURITY_RISK_RECONCILIATION.md for controls, usage and gaps. New tests cover risk hold/release, velocity under concurrency, tenant isolation, exact reconciliation and atomic rate budget. SQL integrity check added to CI. Tests not executed in this environment. Static validation and file manifest in VERIFICATION_BLOCK_14.md.

@@ -1,12 +1,14 @@
 //! Server-only client for Kepler Payments Foundation over Cloudflare Access.
 //! One instance per tenant and service credential. Never distribute to end users.
+pub mod partner_webhook;
 use kepler_payments_domain::{
     fx::{
         Conversion, Quote, QuoteRequest, RateSnapshot, RecordConversion, Reversal,
         ReverseConversion,
     },
     lifecycle::{Command, Snapshot},
-    settlement as st, valid_idempotency_key, CreateIntent, Currency, Intent, Role,
+    merchant as org, refund as rf, settlement as st, travel as tr, valid_idempotency_key,
+    CreateIntent, Currency, Intent, Role,
 };
 use reqwest::{
     header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE},
@@ -641,7 +643,12 @@ impl Client {
         {
             return Err(Error::Contract);
         }
-        Ok((parse::<T>(res, correlation).await?.0, replayed))
+        let max = if role == Role::TravelOperator {
+            256 * 1024
+        } else {
+            MAX_BODY
+        };
+        Ok((parse_limited::<T>(res, correlation, max).await?.0, replayed))
     }
     /// Latest active configured directional rate. No inverse/cross-rate guessing.
     pub async fn fx_current_rate(
@@ -873,6 +880,30 @@ impl Client {
             .settlement_read(&format!("v1/settlement/plans/{id}"), correlation)
             .await?;
         if v.plan.id != id || !valid_settlement_plan(&v) {
+            return Err(Error::Contract);
+        }
+        Ok(v)
+    }
+
+    /// Read confirmed captures and their accounting status. This cannot
+    /// authorize a charge or reserve a journal; allocation is a separate command.
+    pub async fn settlement_capture_evidence(
+        &self,
+        id: Uuid,
+        after: i64,
+        limit: u32,
+        correlation: Uuid,
+    ) -> Result<st::CaptureEvidencePage, Error> {
+        if id.is_nil() || after < 0 || !(1..=100).contains(&limit) {
+            return Err(Error::InvalidRequest);
+        }
+        let v: st::CaptureEvidencePage = self
+            .settlement_read(
+                &format!("v1/settlement/plans/{id}/funding-evidence?after={after}&limit={limit}"),
+                correlation,
+            )
+            .await?;
+        if !v.valid(id, after, limit) {
             return Err(Error::Contract);
         }
         Ok(v)
@@ -1135,6 +1166,674 @@ impl Client {
         Ok((v, replayed))
     }
 
+    /// Register the authoritative existing booking's financial schedule; not a booking or payment.
+    pub async fn travel_create(
+        &self,
+        input: &tr::CreateTravel,
+        key: &str,
+        correlation: Uuid,
+    ) -> Result<(tr::TravelContract, bool), Error> {
+        if !input.validate() {
+            return Err(Error::InvalidRequest);
+        }
+        let (v, replayed): (tr::TravelContract, _) = self
+            .accounting_write(
+                "v1/travel/contracts",
+                input,
+                key,
+                correlation,
+                Role::TravelOperator,
+            )
+            .await?;
+        if v.id != input.booking_id || v.request != input.canonical() {
+            return Err(Error::Contract);
+        }
+        Ok((v, replayed))
+    }
+    pub async fn travel_issue(
+        &self,
+        booking: Uuid,
+        input: &tr::IssueRequest,
+        key: &str,
+        correlation: Uuid,
+    ) -> Result<(tr::TravelAttempt, bool), Error> {
+        if booking.is_nil() || input.installment_id.is_nil() {
+            return Err(Error::InvalidRequest);
+        }
+        let (v, replayed): (tr::TravelAttempt, _) = self
+            .accounting_write(
+                &format!("v1/travel/bookings/{booking}/attempts"),
+                input,
+                key,
+                correlation,
+                Role::TravelOperator,
+            )
+            .await?;
+        if v.id.is_nil()
+            || v.intent_id.is_nil()
+            || v.booking_id != booking
+            || v.installment_id != input.installment_id
+            || v.settlement_plan.calculate(v.money.amount_minor).is_err()
+            || v.shares.len() != v.settlement_plan.components.len()
+            || v.shares
+                .iter()
+                .zip(&v.settlement_plan.components)
+                .any(|(s, c)| {
+                    s.component_id != c.id
+                        || c.rule
+                            != (st::Rule::Fixed {
+                                amount_minor: s.amount_minor,
+                            })
+                })
+        {
+            return Err(Error::Contract);
+        }
+        Ok((v, replayed))
+    }
+    pub async fn travel_reduce(
+        &self,
+        booking: Uuid,
+        input: &tr::ReductionRequest,
+        key: &str,
+        correlation: Uuid,
+    ) -> Result<(tr::Reduction, bool), Error> {
+        if booking.is_nil() || !input.validate() {
+            return Err(Error::InvalidRequest);
+        }
+        let (v, replayed): (tr::Reduction, _) = self
+            .accounting_write(
+                &format!("v1/travel/bookings/{booking}/reductions"),
+                input,
+                key,
+                correlation,
+                Role::TravelOperator,
+            )
+            .await?;
+        if v.id.is_nil() || v.booking_id != booking || v.request != *input {
+            return Err(Error::Contract);
+        }
+        Ok((v, replayed))
+    }
+    pub async fn travel_report(
+        &self,
+        booking: Uuid,
+        input: &tr::ServiceReportRequest,
+        key: &str,
+        correlation: Uuid,
+    ) -> Result<(tr::ServiceReport, bool), Error> {
+        if booking.is_nil() || !input.validate() {
+            return Err(Error::InvalidRequest);
+        }
+        let (v, replayed): (tr::ServiceReport, _) = self
+            .accounting_write(
+                &format!("v1/travel/bookings/{booking}/service-reports"),
+                input,
+                key,
+                correlation,
+                Role::TravelOperator,
+            )
+            .await?;
+        if v.id.is_nil() || v.booking_id != booking || v.request != *input || v.revision < 1 {
+            return Err(Error::Contract);
+        }
+        Ok((v, replayed))
+    }
+    pub async fn travel_booking(
+        &self,
+        booking: Uuid,
+        correlation: Uuid,
+    ) -> Result<tr::TravelView, Error> {
+        if booking.is_nil() {
+            return Err(Error::InvalidRequest);
+        }
+        if !Role::parse(&self.context(correlation).await?.role).is_some_and(Role::can_read_travel) {
+            return Err(Error::Denied(403));
+        }
+        let res = self
+            .request(
+                Method::GET,
+                &format!("v1/travel/bookings/{booking}"),
+                correlation,
+            )?
+            .send()
+            .await
+            .map_err(|_| Error::Transport)?;
+        if res.status() != StatusCode::OK {
+            return Err(status_error(res.status()));
+        }
+        let (v, _): (tr::TravelView, _) = parse_limited(res, correlation, 512 * 1024).await?;
+        if v.contract.id != booking
+            || v.contract.request.booking_id != booking
+            || !v.contract.request.validate()
+            || v.positions.len()
+                != v.contract.request.components.len() * v.contract.request.installments.len()
+            || v.installments.len() != v.contract.request.installments.len()
+            || v.positions.iter().any(|p| {
+                i128::from(p.original_minor.get())
+                    - i128::from(p.reduced_minor.get())
+                    - i128::from(p.captured_allocated_minor.get())
+                    + i128::from(p.refunded_minor.get())
+                    != i128::from(p.due_minor.get()) - i128::from(p.credit_required_minor.get())
+            })
+        {
+            return Err(Error::Contract);
+        }
+        Ok(v)
+    }
+    pub async fn travel_events(
+        &self,
+        booking: Uuid,
+        after: Option<Uuid>,
+        limit: u8,
+        correlation: Uuid,
+    ) -> Result<Vec<tr::TravelEvent>, Error> {
+        if booking.is_nil() || after.is_some_and(|a| a.is_nil()) || !(1..=10).contains(&limit) {
+            return Err(Error::InvalidRequest);
+        }
+        if !Role::parse(&self.context(correlation).await?.role).is_some_and(Role::can_read_travel) {
+            return Err(Error::Denied(403));
+        }
+        let mut req = self
+            .request(
+                Method::GET,
+                &format!("v1/travel/bookings/{booking}/events"),
+                correlation,
+            )?
+            .query(&[("limit", limit.to_string())]);
+        if let Some(a) = after {
+            req = req.query(&[("after", a.to_string())]);
+        }
+        let res = req.send().await.map_err(|_| Error::Transport)?;
+        if res.status() != StatusCode::OK {
+            return Err(status_error(res.status()));
+        }
+        let (v, _): (Vec<tr::TravelEvent>, _) = parse_limited(res, correlation, 512 * 1024).await?;
+        let mut prev = after;
+        for event in &v {
+            let (b, id) = match event {
+                tr::TravelEvent::Attempt(a) => (a.booking_id, a.id),
+                tr::TravelEvent::Reduction(a) => (a.booking_id, a.id),
+                tr::TravelEvent::ServiceReport(a) => (a.booking_id, a.id),
+            };
+            if b != booking || id.is_nil() || prev.is_some_and(|p| p >= id) {
+                return Err(Error::Contract);
+            }
+            prev = Some(id);
+        }
+        if v.len() > usize::from(limit) {
+            return Err(Error::Contract);
+        }
+        Ok(v)
+    }
+
+    /// Register a refund request or an externally evidenced dispute. Does not transfer funds.
+    /// Register a managed merchant or partner using the stable backend organization UUID.
+    pub async fn organization_register(
+        &self,
+        kind: org::Kind,
+        input: &org::Registration,
+        key: &str,
+        correlation: Uuid,
+    ) -> Result<(org::Organization, bool), Error> {
+        if !input.validate(kind) || (input.id == self.tenant) != (kind == org::Kind::Merchant) {
+            return Err(Error::InvalidRequest);
+        }
+        let path = if kind == org::Kind::Merchant {
+            "v1/merchants"
+        } else {
+            "v1/partners"
+        };
+        let (v, replay): (org::Organization, _) = self
+            .accounting_write(path, input, key, correlation, Role::MerchantOperator)
+            .await?;
+        let expected = input.canonical();
+        if !valid_org(&v, kind, input.id)
+            || v.revision != 1
+            || v.status != org::Status::Pending
+            || v.profile != expected.profile
+            || v.policy != expected.policy
+        {
+            return Err(Error::Contract);
+        }
+        Ok((v, replay))
+    }
+    fn organization_path(&self, kind: org::Kind, id: Uuid) -> Result<String, Error> {
+        if id.is_nil() || (id == self.tenant) != (kind == org::Kind::Merchant) {
+            return Err(Error::InvalidRequest);
+        }
+        Ok(if kind == org::Kind::Merchant {
+            "v1/merchants".into()
+        } else {
+            format!("v1/partners/{id}")
+        })
+    }
+    pub async fn organization_command(
+        &self,
+        kind: org::Kind,
+        id: Uuid,
+        command: &org::Command,
+        key: &str,
+        correlation: Uuid,
+    ) -> Result<(org::Organization, bool), Error> {
+        if command.revision() < 1
+            || kind == org::Kind::Partner && matches!(command, org::Command::Configure { .. })
+        {
+            return Err(Error::InvalidRequest);
+        }
+        let path = format!("{}/commands", self.organization_path(kind, id)?);
+        let (v, replay): (org::Organization, _) = self
+            .accounting_write(&path, command, key, correlation, Role::MerchantReviewer)
+            .await?;
+        if !valid_org(&v, kind, id) || Some(v.revision) != command.revision().checked_add(1) {
+            return Err(Error::Contract);
+        }
+        match command {
+            org::Command::Activate { review, .. }
+                if v.status == org::Status::Active && v.review.as_ref() == Some(review) => {}
+            org::Command::Suspend { reason_ref, .. }
+                if v.status == org::Status::Suspended
+                    && v.reason_ref.as_ref() == Some(reason_ref) => {}
+            org::Command::Configure {
+                policy, reason_ref, ..
+            } if v.policy.as_ref() == Some(&policy.canonical())
+                && v.reason_ref.as_ref() == Some(reason_ref) => {}
+            _ => return Err(Error::Contract),
+        }
+        Ok((v, replay))
+    }
+    async fn organization_read<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        partner: bool,
+        correlation: Uuid,
+    ) -> Result<T, Error> {
+        let role = Role::parse(&self.context(correlation).await?.role).ok_or(Error::Contract)?;
+        if (partner && role != Role::PartnerReader) || (!partner && !org::can_read(role)) {
+            return Err(Error::Denied(403));
+        }
+        let res = self
+            .request(Method::GET, path, correlation)?
+            .query(query)
+            .send()
+            .await
+            .map_err(|_| Error::Transport)?;
+        if res.status() != StatusCode::OK {
+            return Err(status_error(res.status()));
+        }
+        Ok(parse_limited(res, correlation, 256 * 1024).await?.0)
+    }
+    pub async fn organization(
+        &self,
+        kind: org::Kind,
+        id: Uuid,
+        correlation: Uuid,
+    ) -> Result<org::Organization, Error> {
+        let path = self.organization_path(kind, id)?;
+        let v = self
+            .organization_read(&path, &[], false, correlation)
+            .await?;
+        if !valid_org(&v, kind, id) {
+            return Err(Error::Contract);
+        }
+        Ok(v)
+    }
+    pub async fn organization_history(
+        &self,
+        kind: org::Kind,
+        id: Uuid,
+        after: i64,
+        limit: i64,
+        correlation: Uuid,
+    ) -> Result<Vec<org::Organization>, Error> {
+        if after < 0 || !(1..=16).contains(&limit) {
+            return Err(Error::InvalidRequest);
+        }
+        let path = format!("{}/history", self.organization_path(kind, id)?);
+        let v: Vec<org::Organization> = self
+            .organization_read(
+                &path,
+                &[("after", after.to_string()), ("limit", limit.to_string())],
+                false,
+                correlation,
+            )
+            .await?;
+        if v.len() > limit as usize
+            || v.iter().enumerate().any(|(i, o)| {
+                !valid_org(o, kind, id) || Some(o.revision) != after.checked_add(i as i64 + 1)
+            })
+        {
+            return Err(Error::Contract);
+        }
+        Ok(v)
+    }
+    pub async fn partners(
+        &self,
+        after: Option<Uuid>,
+        limit: i64,
+        correlation: Uuid,
+    ) -> Result<Vec<org::Organization>, Error> {
+        if after.is_some_and(|v| v.is_nil()) || !(1..=16).contains(&limit) {
+            return Err(Error::InvalidRequest);
+        }
+        let mut q = vec![("limit", limit.to_string())];
+        if let Some(id) = after {
+            q.push(("after", id.to_string()));
+        }
+        let v: Vec<org::Organization> = self
+            .organization_read("v1/partners", &q, false, correlation)
+            .await?;
+        if v.len() > limit as usize
+            || v.iter().any(|o| {
+                !valid_org(o, org::Kind::Partner, o.id)
+                    || o.id == self.tenant
+                    || after.is_some_and(|a| o.id <= a)
+            })
+            || v.windows(2).any(|w| w[0].id >= w[1].id)
+        {
+            return Err(Error::Contract);
+        }
+        Ok(v)
+    }
+    pub async fn merchant_report(
+        &self,
+        from: &str,
+        until: &str,
+        correlation: Uuid,
+    ) -> Result<org::MerchantReport, Error> {
+        let a = from.parse().map_err(|_| Error::InvalidRequest)?;
+        let b = until.parse().map_err(|_| Error::InvalidRequest)?;
+        if !org::valid_period(a, b) {
+            return Err(Error::InvalidRequest);
+        }
+        let v: org::MerchantReport = self
+            .organization_read(
+                "v1/merchants/report",
+                &[("from", from.into()), ("until", until.into())],
+                false,
+                correlation,
+            )
+            .await?;
+        if v.merchant_id != self.tenant
+            || v.from != a
+            || v.until != b
+            || v.totals.len() > 13
+            || v.totals
+                .windows(2)
+                .any(|w| w[0].currency.code() >= w[1].currency.code())
+            || v.totals.iter().any(|t| {
+                [
+                    &t.drafted_minor,
+                    &t.captured_minor,
+                    &t.refunded_minor,
+                    &t.dispute_debited_minor,
+                    &t.dispute_recovered_minor,
+                    &t.partner_paid_minor,
+                ]
+                .iter()
+                .any(|v| wide(v).is_none())
+            })
+        {
+            return Err(Error::Contract);
+        }
+        Ok(v)
+    }
+    pub async fn partner_report(
+        &self,
+        id: Uuid,
+        correlation: Uuid,
+    ) -> Result<org::PartnerReport, Error> {
+        let path = format!("{}/report", self.organization_path(org::Kind::Partner, id)?);
+        let v = self
+            .organization_read(&path, &[], false, correlation)
+            .await?;
+        if !valid_partner_report(&v, id) {
+            return Err(Error::Contract);
+        }
+        Ok(v)
+    }
+    /// The expected ID is caller-owned trusted partner mapping, never an ID sent to the endpoint.
+    pub async fn partner_self(
+        &self,
+        expected_id: Uuid,
+        correlation: Uuid,
+    ) -> Result<org::PartnerIdentity, Error> {
+        if expected_id.is_nil() {
+            return Err(Error::InvalidRequest);
+        }
+        let v: org::PartnerIdentity = self
+            .organization_read("v1/partners/self", &[], true, correlation)
+            .await?;
+        if v.id != expected_id
+            || !v.profile.validate(org::Kind::Partner)
+            || v.status == org::Status::Active && v.review_valid_until.is_none()
+        {
+            return Err(Error::Contract);
+        }
+        Ok(v)
+    }
+    pub async fn partner_self_report(
+        &self,
+        expected_id: Uuid,
+        correlation: Uuid,
+    ) -> Result<org::PartnerReport, Error> {
+        if expected_id.is_nil() {
+            return Err(Error::InvalidRequest);
+        }
+        let v = self
+            .organization_read("v1/partners/self/report", &[], true, correlation)
+            .await?;
+        if !valid_partner_report(&v, expected_id) {
+            return Err(Error::Contract);
+        }
+        Ok(v)
+    }
+    pub async fn partner_self_events(
+        &self,
+        expected_id: Uuid,
+        after: i64,
+        limit: i64,
+        correlation: Uuid,
+    ) -> Result<org::PartnerFeed, Error> {
+        if expected_id.is_nil() || after < 0 || !(1..=100).contains(&limit) {
+            return Err(Error::InvalidRequest);
+        }
+        let v: org::PartnerFeed = self
+            .organization_read(
+                "v1/partners/self/events",
+                &[("after", after.to_string()), ("limit", limit.to_string())],
+                true,
+                correlation,
+            )
+            .await?;
+        if v.partner_id != expected_id
+            || v.events.len() > limit as usize
+            || v.events
+                .iter()
+                .enumerate()
+                .any(|(i, e)| e.id.is_nil() || Some(e.sequence) != after.checked_add(i as i64 + 1))
+        {
+            return Err(Error::Contract);
+        }
+        Ok(v)
+    }
+    pub async fn return_create(
+        &self,
+        kind: rf::CaseKind,
+        input: &rf::CreateCase,
+        key: &str,
+        correlation: Uuid,
+    ) -> Result<(rf::Case, bool), Error> {
+        if !input.validate(kind) {
+            return Err(Error::InvalidRequest);
+        }
+        let path = match kind {
+            rf::CaseKind::Refund => "v1/refunds",
+            rf::CaseKind::Dispute => "v1/disputes",
+        };
+        let (v, replay): (rf::Case, _) = self
+            .accounting_write(path, input, key, correlation, kind.create_role())
+            .await?;
+        if v.kind != kind || v.request != input.canonical() || !valid_return_case(&v) {
+            return Err(Error::Contract);
+        }
+        Ok((v, replay))
+    }
+    /// Claim is durable only; a caller must not re-submit an unknown provider operation.
+    pub async fn return_command(
+        &self,
+        id: Uuid,
+        input: &rf::Command,
+        key: &str,
+        correlation: Uuid,
+    ) -> Result<(rf::CaseEvent, bool), Error> {
+        if id.is_nil() || input.evidence().is_some_and(|e| !e.validate()) {
+            return Err(Error::InvalidRequest);
+        }
+        let (v, replay): (rf::CaseEvent, _) = self
+            .accounting_write(
+                &format!("v1/returns/{id}/commands"),
+                input,
+                key,
+                correlation,
+                input.role(),
+            )
+            .await?;
+        if v.id.is_nil()
+            || v.case_id != id
+            || v.revision < 1
+            || v.command != *input
+            || v.journal_id.is_some_and(|j| j.is_nil())
+        {
+            return Err(Error::Contract);
+        }
+        Ok((v, replay))
+    }
+    async fn return_read<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        correlation: Uuid,
+    ) -> Result<T, Error> {
+        if !Role::parse(&self.context(correlation).await?.role).is_some_and(Role::can_read_refund) {
+            return Err(Error::Denied(403));
+        }
+        let res = self
+            .request(Method::GET, path, correlation)?
+            .query(query)
+            .send()
+            .await
+            .map_err(|_| Error::Transport)?;
+        if res.status() != StatusCode::OK {
+            return Err(status_error(res.status()));
+        }
+        Ok(parse_limited(res, correlation, 256 * 1024).await?.0)
+    }
+    pub async fn return_case(&self, id: Uuid, correlation: Uuid) -> Result<rf::CaseView, Error> {
+        if id.is_nil() {
+            return Err(Error::InvalidRequest);
+        }
+        let v: rf::CaseView = self
+            .return_read(&format!("v1/returns/{id}"), &[], correlation)
+            .await?;
+        if v.case.id != id || !valid_return_case(&v.case) || v.revision < 0 {
+            return Err(Error::Contract);
+        }
+        Ok(v)
+    }
+    pub async fn return_events(
+        &self,
+        id: Uuid,
+        after: i64,
+        limit: u8,
+        correlation: Uuid,
+    ) -> Result<Vec<rf::CaseEvent>, Error> {
+        if id.is_nil() || after < 0 || !(1..=32).contains(&limit) {
+            return Err(Error::InvalidRequest);
+        }
+        let v: Vec<rf::CaseEvent> = self
+            .return_read(
+                &format!("v1/returns/{id}/events"),
+                &[("after", after.to_string()), ("limit", limit.to_string())],
+                correlation,
+            )
+            .await?;
+        if v.len() > usize::from(limit)
+            || v.iter().enumerate().any(|(i, e)| {
+                e.case_id != id
+                    || e.id.is_nil()
+                    || after.checked_add(i as i64 + 1) != Some(e.revision)
+            })
+        {
+            return Err(Error::Contract);
+        }
+        Ok(v)
+    }
+    pub async fn return_list(
+        &self,
+        intent: Uuid,
+        after: Option<Uuid>,
+        limit: u8,
+        correlation: Uuid,
+    ) -> Result<Vec<rf::CaseView>, Error> {
+        if intent.is_nil() || after.is_some_and(|v| v.is_nil()) || !(1..=10).contains(&limit) {
+            return Err(Error::InvalidRequest);
+        }
+        let mut query = vec![("limit", limit.to_string())];
+        if let Some(a) = after {
+            query.push(("after", a.to_string()));
+        }
+        let v: Vec<rf::CaseView> = self
+            .return_read(
+                &format!("v1/payment-intents/{intent}/returns"),
+                &query,
+                correlation,
+            )
+            .await?;
+        if v.len() > usize::from(limit)
+            || v.iter().any(|x| {
+                x.case.request.intent_id != intent
+                    || !valid_return_case(&x.case)
+                    || x.revision < 0
+                    || after.is_some_and(|a| a >= x.case.id)
+            })
+            || v.windows(2).any(|w| w[0].case.id >= w[1].case.id)
+        {
+            return Err(Error::Contract);
+        }
+        Ok(v)
+    }
+    pub async fn return_capacity(
+        &self,
+        intent: Uuid,
+        correlation: Uuid,
+    ) -> Result<rf::CapacityView, Error> {
+        if intent.is_nil() {
+            return Err(Error::InvalidRequest);
+        }
+        let v: rf::CapacityView = self
+            .return_read(
+                &format!("v1/payment-intents/{intent}/return-capacity"),
+                &[],
+                correlation,
+            )
+            .await?;
+        if v.intent_id != intent
+            || v.plan_id.is_nil()
+            || !(2..=32).contains(&v.components.len())
+            || v.components.iter().any(|x| {
+                x.component_id.is_nil()
+                    || i128::from(x.captured_minor.get())
+                        != i128::from(x.held_minor.get())
+                            + i128::from(x.returned_minor.get())
+                            + i128::from(x.available_minor.get())
+            })
+        {
+            return Err(Error::Contract);
+        }
+        Ok(v)
+    }
+
     /// Configured capability declarations, not a provider health or live enablement check.
     pub async fn providers(
         &self,
@@ -1208,6 +1907,81 @@ impl Client {
     }
 }
 
+fn wide(s: &str) -> Option<u128> {
+    if s != "0" && (s.is_empty() || s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    s.parse().ok()
+}
+fn valid_org(o: &org::Organization, kind: org::Kind, id: Uuid) -> bool {
+    !id.is_nil()
+        && o.id == id
+        && o.kind == kind
+        && !o.record_id.is_nil()
+        && o.revision > 0
+        && o.profile.validate(kind)
+        && match kind {
+            org::Kind::Merchant => o.policy.as_ref().is_some_and(org::Policy::validate),
+            org::Kind::Partner => o.policy.is_none(),
+        }
+        && (o.status != org::Status::Active || o.review.is_some())
+        && !o.audit.actor_id.is_nil()
+        && !o.audit.correlation_id.is_nil()
+        && !o.audit.request_id.is_nil()
+}
+fn valid_partner_report(v: &org::PartnerReport, id: Uuid) -> bool {
+    v.partner_id == id
+        && !id.is_nil()
+        && v.positions.len() <= 13
+        && v.positions
+            .windows(2)
+            .all(|w| w[0].currency.code() < w[1].currency.code())
+        && v.positions.iter().all(|p| {
+            let (
+                Some(budget),
+                Some(accrued),
+                Some(reserved),
+                Some(paid),
+                Some(held),
+                Some(returned),
+                Some(free),
+            ) = (
+                wide(&p.budget_minor),
+                wide(&p.accrued_minor),
+                wide(&p.payout_reserved_minor),
+                wide(&p.paid_minor),
+                wide(&p.return_reserved_minor),
+                wide(&p.returned_liability_minor),
+                wide(&p.free_liability_minor),
+            )
+            else {
+                return false;
+            };
+            accrued <= budget
+                && reserved
+                    .checked_add(paid)
+                    .and_then(|x| x.checked_add(held))
+                    .and_then(|x| x.checked_add(returned))
+                    .and_then(|x| x.checked_add(free))
+                    == Some(accrued)
+        })
+}
+fn valid_return_case(v: &rf::Case) -> bool {
+    !v.id.is_nil()
+        && !v.route_id.is_nil()
+        && !v.plan_id.is_nil()
+        && valid_idempotency_key(&v.payment_ref)
+        && v.request.validate(v.kind)
+        && v.request == v.request.canonical()
+        && v.allocations.len() == v.request.shares.len()
+        && v.allocations.iter().zip(&v.request.shares).all(|(a, s)| {
+            a.component_id == s.component_id
+                && a.amount_minor == s.amount_minor
+                && i128::from(a.liability_minor.get()) + i128::from(a.loss_minor.get())
+                    == i128::from(a.amount_minor.get())
+                && (a.loss_minor.get() == 0 || v.request.loss_account_id.is_some())
+        })
+}
 fn valid_settlement_plan(v: &st::PlanView) -> bool {
     let input = st::CreatePlan {
         collection_account_id: v.plan.collection_account_id,
@@ -1247,6 +2021,335 @@ fn valid_settlement_batch(v: &st::BatchView) -> bool {
         status = e.status;
     }
     status == v.status
+}
+
+// Checkout is a server-to-server API. Never put this client or its credentials in iOS/mobile.
+impl Client {
+    pub async fn checkout_create(
+        &self,
+        input: &kepler_payments_protocol::checkout::CreateSession,
+        key: &str,
+        correlation: Uuid,
+    ) -> Result<(kepler_payments_protocol::checkout::Session, bool), Error> {
+        if !input.validate() {
+            return Err(Error::InvalidRequest);
+        }
+        let (session, replayed): (kepler_payments_protocol::checkout::Session, _) = self
+            .accounting_write(
+                "/v1/checkout-sessions",
+                input,
+                key,
+                correlation,
+                Role::CheckoutOperator,
+            )
+            .await?;
+        if !session.valid() || &session.request != input {
+            return Err(Error::Contract);
+        }
+        Ok((session, replayed))
+    }
+    async fn checkout_read<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        correlation: Uuid,
+    ) -> Result<T, Error> {
+        if !Role::parse(&self.context(correlation).await?.role).is_some_and(Role::can_read_checkout)
+        {
+            return Err(Error::Denied(403));
+        }
+        let res = self
+            .request(Method::GET, path, correlation)?
+            .send()
+            .await
+            .map_err(|_| Error::Transport)?;
+        if res.status() != StatusCode::OK {
+            return Err(status_error(res.status()));
+        }
+        Ok(parse(res, correlation).await?.0)
+    }
+    pub async fn checkout_session(
+        &self,
+        id: Uuid,
+        correlation: Uuid,
+    ) -> Result<kepler_payments_protocol::checkout::SessionView, Error> {
+        use kepler_payments_protocol::checkout::{SessionStatus, SessionView};
+        if id.is_nil() {
+            return Err(Error::InvalidRequest);
+        }
+        let value: SessionView = self
+            .checkout_read(&format!("/v1/checkout-sessions/{id}"), correlation)
+            .await?;
+        if value.session.id != id
+            || !value.session.valid()
+            || value.status
+                != SessionStatus::derive(&value.session, value.payment_status, value.observed_at)
+        {
+            return Err(Error::Contract);
+        }
+        Ok(value)
+    }
+    pub async fn checkout_methods(
+        &self,
+        id: Uuid,
+        correlation: Uuid,
+    ) -> Result<kepler_payments_protocol::checkout::PaymentMethods, Error> {
+        use kepler_payments_protocol::checkout::PaymentMethods;
+        if id.is_nil() {
+            return Err(Error::InvalidRequest);
+        }
+        let value: PaymentMethods = self
+            .checkout_read(
+                &format!("/v1/checkout-sessions/{id}/payment-methods"),
+                correlation,
+            )
+            .await?;
+        if value.session_id != id
+            || value.methods.len() > 6
+            || value
+                .methods
+                .iter()
+                .enumerate()
+                .any(|(i, method)| value.methods[..i].contains(method))
+        {
+            return Err(Error::Contract);
+        }
+        Ok(value)
+    }
+    pub async fn financial_summary(
+        &self,
+        period: kepler_payments_protocol::checkout::ReportPeriod,
+        correlation: Uuid,
+    ) -> Result<kepler_payments_protocol::checkout::FinancialReport, Error> {
+        use kepler_payments_protocol::checkout::FinancialReport;
+        if !period.valid() {
+            return Err(Error::InvalidRequest);
+        }
+        if self.context(correlation).await?.role != Role::FinancialAnalyst.as_str() {
+            return Err(Error::Denied(403));
+        }
+        let res = self
+            .request(
+                Method::GET,
+                "/v1/financial-intelligence/summary",
+                correlation,
+            )?
+            .query(&[
+                ("from", period.from.to_string()),
+                ("until", period.until.to_string()),
+            ])
+            .send()
+            .await
+            .map_err(|_| Error::Transport)?;
+        if res.status() != StatusCode::OK {
+            return Err(status_error(res.status()));
+        }
+        let value: FinancialReport = parse(res, correlation).await?.0;
+        if value.tenant_id != self.tenant
+            || value.period != period
+            || value.totals.len() > 13
+            || value.totals.iter().enumerate().any(|(i, t)| {
+                value.totals[..i]
+                    .iter()
+                    .any(|prior| prior.currency == t.currency)
+                    || [
+                        &t.drafted_minor,
+                        &t.captured_minor,
+                        &t.refunded_minor,
+                        &t.dispute_debited_minor,
+                        &t.dispute_recovered_minor,
+                        &t.partner_paid_minor,
+                        &t.gross_processor_fee_allocated_minor,
+                        &t.gross_platform_margin_allocated_minor,
+                        &t.current_partner_liability_minor,
+                        &t.current_partner_reserved_minor,
+                        &t.current_partner_refund_held_minor,
+                        &t.current_partner_unreserved_minor,
+                    ]
+                    .iter()
+                    .any(|s| wide(s).is_none())
+            })
+        {
+            return Err(Error::Contract);
+        }
+        Ok(value)
+    }
+}
+
+impl Client {
+    async fn risk_read<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        correlation: Uuid,
+        roles: &[Role],
+    ) -> Result<T, Error> {
+        let ctx = self.context(correlation).await?;
+        if !Role::parse(&ctx.role).is_some_and(|role| roles.contains(&role)) {
+            return Err(Error::Denied(403));
+        }
+        let res = self
+            .request(Method::GET, path, correlation)?
+            .send()
+            .await
+            .map_err(|_| Error::Transport)?;
+        if res.status() != StatusCode::OK {
+            return Err(status_error(res.status()));
+        }
+        Ok(parse(res, correlation).await?.0)
+    }
+    pub async fn risk_view(
+        &self,
+        intent: Uuid,
+        correlation: Uuid,
+    ) -> Result<kepler_payments_protocol::risk::RiskView, Error> {
+        if intent.is_nil() {
+            return Err(Error::InvalidRequest);
+        }
+        let v: kepler_payments_protocol::risk::RiskView = self
+            .risk_read(
+                &format!("/v1/payment-intents/{intent}/risk"),
+                correlation,
+                &[
+                    Role::RiskReviewer,
+                    Role::RiskApprover,
+                    Role::FinancialAuditor,
+                ],
+            )
+            .await?;
+        if v.intent_id != intent {
+            return Err(Error::Contract);
+        }
+        Ok(v)
+    }
+    pub async fn risk_review_history(
+        &self,
+        intent: Uuid,
+        after: i64,
+        correlation: Uuid,
+    ) -> Result<Vec<kepler_payments_protocol::risk::ReviewEvent>, Error> {
+        if intent.is_nil() || after < 0 {
+            return Err(Error::InvalidRequest);
+        }
+        let v: Vec<kepler_payments_protocol::risk::ReviewEvent> = self
+            .risk_read(
+                &format!("/v1/payment-intents/{intent}/risk/reviews?after={after}"),
+                correlation,
+                &[
+                    Role::RiskReviewer,
+                    Role::RiskApprover,
+                    Role::FinancialAuditor,
+                ],
+            )
+            .await?;
+        if v.len() > 50
+            || v.iter()
+                .any(|e| e.intent_id != intent || e.revision <= after)
+        {
+            return Err(Error::Contract);
+        }
+        Ok(v)
+    }
+    pub async fn risk_review(
+        &self,
+        intent: Uuid,
+        req: &kepler_payments_protocol::risk::ReviewRequest,
+        key: &str,
+        correlation: Uuid,
+    ) -> Result<(kepler_payments_protocol::risk::ReviewEvent, bool), Error> {
+        use kepler_payments_protocol::risk::{ReviewAction, ReviewEvent};
+        if intent.is_nil() || !req.valid() {
+            return Err(Error::InvalidRequest);
+        }
+        let role = match req.action {
+            ReviewAction::Hold => Role::RiskReviewer,
+            ReviewAction::Release => Role::RiskApprover,
+        };
+        let (v, replayed): (ReviewEvent, _) = self
+            .accounting_write(
+                &format!("/v1/payment-intents/{intent}/risk/reviews"),
+                req,
+                key,
+                correlation,
+                role,
+            )
+            .await?;
+        if v.intent_id != intent
+            || v.action != req.action
+            || v.reason != req.reason
+            || v.revision != req.expected_revision + 1
+        {
+            return Err(Error::Contract);
+        }
+        Ok((v, replayed))
+    }
+    pub async fn reconcile_captures(
+        &self,
+        req: &kepler_payments_protocol::risk::ImportRequest,
+        key: &str,
+        correlation: Uuid,
+    ) -> Result<(kepler_payments_protocol::risk::Report, bool), Error> {
+        use kepler_payments_protocol::risk::Report;
+        if !req.valid() {
+            return Err(Error::InvalidRequest);
+        }
+        let (v, replayed): (Report, _) = self
+            .accounting_write(
+                "/v1/reconciliation/captures",
+                req,
+                key,
+                correlation,
+                Role::ReconciliationImporter,
+            )
+            .await?;
+        if &v.input != req || v.rows.len() > 80 {
+            return Err(Error::Contract);
+        }
+        Ok((v, replayed))
+    }
+    pub async fn capture_reconciliation_report(
+        &self,
+        id: Uuid,
+        correlation: Uuid,
+    ) -> Result<kepler_payments_protocol::risk::Report, Error> {
+        if id.is_nil() {
+            return Err(Error::InvalidRequest);
+        }
+        let v: kepler_payments_protocol::risk::Report = self
+            .risk_read(
+                &format!("/v1/reconciliation/captures/{id}"),
+                correlation,
+                &[Role::ReconciliationImporter, Role::FinancialAuditor],
+            )
+            .await?;
+        if v.id != id || !v.input.valid() || v.rows.len() > 80 {
+            return Err(Error::Contract);
+        }
+        Ok(v)
+    }
+    pub async fn payment_draft_audit(
+        &self,
+        id: Uuid,
+        correlation: Uuid,
+    ) -> Result<kepler_payments_protocol::risk::DraftAuditView, Error> {
+        if id.is_nil() {
+            return Err(Error::InvalidRequest);
+        }
+        let v: kepler_payments_protocol::risk::DraftAuditView = self
+            .risk_read(
+                &format!("/v1/audit/payment-intents/{id}"),
+                correlation,
+                &[Role::FinancialAuditor],
+            )
+            .await?;
+        if v.intent_id != id
+            || v.draft_audit_events.len() > 50
+            || v.draft_audit_events
+                .iter()
+                .any(|e| e.resource_id != id || e.event_type != "payment_intent.draft_created.v1")
+        {
+            return Err(Error::Contract);
+        }
+        Ok(v)
+    }
 }
 
 #[cfg(test)]

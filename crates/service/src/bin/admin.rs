@@ -19,6 +19,7 @@ async fn main() -> Result<()> {
         [cmd, tenant, role, days] if cmd == "credential-issue" => {
             let tenant = Uuid::parse_str(tenant)?;
             let role = Role::parse(role).context("invalid role")?;
+            if role == Role::PartnerReader { bail!("use partner-credential-issue with explicit partner UUID"); }
             let days: i32 = days.parse()?;
             if !(1..=90).contains(&days) { bail!("credential duration must be 1 to 90 days"); }
             let id = Uuid::new_v4();
@@ -27,6 +28,17 @@ async fn main() -> Result<()> {
                 .bind(id).bind(tenant).bind(role.as_str()).bind(digest.as_slice()).bind(days).execute(&pool).await?.rows_affected();
             if n != 1 { bail!("enabled tenant not found"); }
             // stdout is the one-time secret delivery channel. Never send to CI logs.
+            println!("{token}");
+        }
+        [cmd,tenant,partner,days] if cmd == "partner-credential-issue" => {
+            let tenant=Uuid::parse_str(tenant)?;
+            let partner=Uuid::parse_str(partner)?;
+            let days:i32=days.parse()?;
+            if tenant.is_nil()||partner.is_nil()||!(1..=90).contains(&days) { bail!("invalid partner credential scope or duration"); }
+            let id=Uuid::new_v4();
+            let (token,digest)=auth::issue_secret(id);
+            let n=sqlx::query("INSERT INTO kepler_payments.service_credentials(id,tenant_id,role,secret_digest,expires_at,partner_id) SELECT $1,id,'partner_reader',$4,clock_timestamp()+make_interval(days=>$5),$3 FROM kepler_payments.tenants WHERE id=$2 AND enabled").bind(id).bind(tenant).bind(partner).bind(digest.as_slice()).bind(days).execute(&pool).await?.rows_affected();
+            if n!=1 { bail!("enabled tenant not found"); }
             println!("{token}");
         }
         [cmd,id] if cmd == "credential-revoke" => {
@@ -71,7 +83,14 @@ async fn main() -> Result<()> {
             kepler_payments_service::fx::register_clearing(&pool,Uuid::parse_str(tenant)?,currency,Uuid::parse_str(account)?).await.map_err(|e|anyhow::anyhow!("FX clearing registration failed: {e:?}"))?;
             println!("FX clearing account registered");
         }
-        _ => bail!("usage: migrate | tenant-create UUID | credential-issue TENANT_UUID intent_reader|intent_writer|ledger_reader|ledger_writer|payment_reader|payment_operator|payment_executor|event_consumer|fx_reader|fx_quoter|fx_poster|settlement_reader|settlement_operator|settlement_approver|settlement_recorder DAYS | credential-revoke UUID | provider-register MANIFEST_JSON | provider-disable TENANT_UUID ROUTE_UUID | routing-policy-publish TENANT_UUID ROUTE_UUID POLICY_JSON | routing-health-report TENANT_UUID ROUTE_UUID HEALTH_JSON | fx-rate-publish TENANT_UUID RATE_JSON | fx-clearing-register TENANT_UUID CURRENCY ACCOUNT_UUID"),
+        [cmd,tenant,file] if cmd=="risk-policy-publish" => {
+            let bytes=std::fs::read(file)?;
+            if bytes.len()>16*1024 {bail!("risk policy too large");}
+            let policy:kepler_payments_protocol::risk::Policy=serde_json::from_slice(&bytes)?;
+            let id=kepler_payments_service::risk::publish_policy(&pool,Uuid::parse_str(tenant)?,&policy).await.map_err(|e|anyhow::anyhow!("risk policy publication failed: {e:?}"))?;
+            println!("risk policy published: {id}");
+        }
+        _ => bail!("usage: migrate | tenant-create UUID | credential-issue TENANT_UUID intent_reader|intent_writer|ledger_reader|ledger_writer|payment_reader|payment_operator|payment_executor|event_consumer|fx_reader|fx_quoter|fx_poster|settlement_reader|settlement_operator|settlement_approver|settlement_recorder|travel_reader|travel_operator|refund_reader|refund_operator|refund_approver|refund_recorder|merchant_reader|merchant_operator|merchant_reviewer|checkout_reader|checkout_operator|financial_analyst|risk_reviewer|risk_approver|reconciliation_importer|financial_auditor DAYS | partner-credential-issue TENANT_UUID PARTNER_UUID DAYS | credential-revoke UUID | provider-register MANIFEST_JSON | provider-disable TENANT_UUID ROUTE_UUID | routing-policy-publish TENANT_UUID ROUTE_UUID POLICY_JSON | routing-health-report TENANT_UUID ROUTE_UUID HEALTH_JSON | fx-rate-publish TENANT_UUID RATE_JSON | fx-clearing-register TENANT_UUID CURRENCY ACCOUNT_UUID | risk-policy-publish TENANT_UUID POLICY_JSON"),
     }
     Ok(())
 }

@@ -222,3 +222,7 @@ acceptance depends on the acquiring partner. Apple Pay and Google Pay need a par
 tokenization/checkout integration. Stripe sandbox use does not establish regional merchant eligibility.
 
 Block 06 adds optional endpoint-specific signature keys, an isolated sandbox webhook listener and read-only recovery worker. Without configured endpoint keys, verification fails closed. See [RELIABILITY.md](RELIABILITY.md). No webhook or provider execution route is exposed by the default API.
+
+## Block 18 extension
+
+[Banking activation](BANKING_ACTIVATION_18.md) supersedes the earlier basic external test description: the manual workflow invokes the same ignored test name but now exercises actual travel contracts, lost replies, read-only recovery, funding, ledger and normalized capture comparison. Requires a fresh dedicated sandbox database. The new read-only preflight command verifies account and local runtime setup, not write permissions or external test success.

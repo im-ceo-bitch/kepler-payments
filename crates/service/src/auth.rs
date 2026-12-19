@@ -56,6 +56,27 @@ pub async fn authenticate(pool: &PgPool, token: &str) -> Result<Principal, AuthE
     })
 }
 
+/// Authenticated fixed-minute limit. Database clock and row locking make it consistent across replicas.
+/// Invalid tokens and unauthenticated health checks must also be protected by edge rate limits.
+pub async fn consume_request_budget(pool: &PgPool, p: Principal) -> Result<bool, AuthError> {
+    let mut tx = pool.begin().await.map_err(|_| AuthError::Database)?;
+    sqlx::query("SET LOCAL statement_timeout='5s'")
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| AuthError::Database)?;
+    sqlx::query(
+        "SELECT set_config('kepler.tenant_id',$1,true),set_config('kepler.rate_actor_id',$2,true)",
+    )
+    .bind(p.tenant_id.to_string())
+    .bind(p.actor_id.to_string())
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| AuthError::Database)?;
+    let affected=sqlx::query("INSERT INTO kepler_payments.request_rate_buckets AS b(tenant_id,actor_id,minute_at,used) VALUES($1,$2,date_trunc('minute',clock_timestamp()),1) ON CONFLICT(tenant_id,actor_id) DO UPDATE SET minute_at=greatest(b.minute_at,excluded.minute_at),used=CASE WHEN excluded.minute_at>b.minute_at THEN 1 ELSE b.used+1 END WHERE excluded.minute_at>b.minute_at OR b.used<600").bind(p.tenant_id).bind(p.actor_id).execute(&mut *tx).await.map_err(|_|AuthError::Database)?.rows_affected();
+    tx.commit().await.map_err(|_| AuthError::Database)?;
+    Ok(affected == 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

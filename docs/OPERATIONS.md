@@ -53,7 +53,7 @@ curl -fsS http://127.0.0.1:8080/v1/payment-intents \
 Repeat identical request to verify same ID and 200 replay. Do not use a test credential in production. Rotate by issuing a new credential, swapping the backend secret, verifying, and revoking old credential by its UUID (`credential-revoke UUID`). Use `cargo test --workspace --locked --all-targets --all-features -- --test-threads=4` against a dedicated disposable database named with suffix `_test`, with `KEPLER_ENV=test` and the same roles/grants. Tests persist fixtures; never point tests at a live DB. Test and local environment databases must not be reachable from production.
 
 ## Release gate
-- CI: Rust compile/lint, migrations, PostgreSQL integration tests, dependency audit, release build, Docker build. CI formats the working copy; commit the formatted code separately. Tag `v...` only after reviewing and committing lockfile and verifying checks. Tag workflow publishes a GHCR release candidate, not a production deployment. Pin third-party action SHAs and base-image digests in the target repository before production.
+- CI: Rust compile/lint, migrations, PostgreSQL integration tests, dependency audit, release build, Docker build. CI checks committed formatting independently; on failure it offers a correction patch but still blocks release. Tag `v...` only after reviewing and committing lockfile and verifying checks. Tag workflow publishes a GHCR release candidate, not a production deployment. Pin third-party action SHAs and base-image digests in the target repository before production.
 - Deploy exact reviewed digest, not mutable tag. Set `KEPLER_ENV=production` or `staging`; set TLS CA for internal database if applicable. Bind private network only and expose via authenticated HTTPS reverse proxy with rate limits, connection/body/time limits. Runtime container non-root; use read-only filesystem, drop capabilities, set resource limits. Keep admin binary offline and isolated; no migration credentials on API.
 - Apply migrations with a separate job/identity before rolling update. Reapply explicit grants for new tables only after review. Verify backup, restore in isolated environment, role/RLS checks, migration dry-run, readiness, and staged smoke tests. A successful image build is not authorization to move money.
 - PostgreSQL backup via authorized operations `pg_dump --format=custom` and restore via `pg_restore` into isolated instance; preserve database roles/grants separately; encrypt backups and restrict access. Validate record counts, FK constraints, audit/outbox consistency and restore runtime grants. No recovery test has been executed in the authoring environment. Configure PITR and retention with managed DB; RPO/RTO depend on infrastructure.
@@ -100,3 +100,32 @@ outbox type, apply 0009 with owner and reapply runtime grants. Run previous and 
 integrity checks, verify readiness, provision narrowly scoped roles and configure
 reviewed receivable/liability/disbursement accounts. No historical backfill or
 bank payout executor. See [SETTLEMENT.md](SETTLEMENT.md).
+
+## Block 10 travel activation
+
+See [TRAVEL.md](TRAVEL.md). Apply migration 0010 and runtime grants, issue separate travel_reader/travel_operator credentials, and verify travel-integrity.sql on a staging copy before enabling managed bookings. Existing booking intents must not be imported using fresh IDs. Pause writers for outbox migration and benchmark lock duration; do not roll back by dropping history.
+
+## Block 11 — return activation
+
+Pause writers and workers, verify backup/restore, apply 0011 as migration owner, refresh runtime grants, run infra/refund-integrity.sql and all existing financial audits. Update SDK and outbox consumers before enabling admission. See [REFUNDS.md](REFUNDS.md); no provider refund execution is linked.
+
+## Block 12 — controlled merchant rollout
+
+Pause writers, backup/restore, migrate 0012, refresh runtime grants, run merchant-integrity.sql and prior audits. Use the separate partner-credential-issue command after verified approval; rotate by issuing then revoking. Existing tenants are legacy/internal. No automatic external sender is enabled.
+
+## Block 15 — release candidate operations
+
+No new migration. Preserve the 14 historical migrations and apply any missing migrations through the owner CLI. Run `psql -X "$ADMIN_DATABASE_URL" -v ON_ERROR_STOP=1 -f infra/verify-integrity.sql` on a quiescent, approved full-visibility staging copy. The older SELECT-only audit scripts now fail on invariant violations; summary counts are not failure conditions. The API runtime image no longer contains the admin binary. Build the separately controlled administrative target via `docker build --target admin -t kepler-payments-admin:reviewed .`; do not make it a public service. The default runtime image contains a local readiness probe and the non-root API only. See [Production readiness](PRODUCTION_READINESS.md) for exact gates and incident procedure. No automatic deployment or real money movement is enabled.
+
+
+## Block 16 startup compatibility gate
+
+Before replacing a runtime image, stop the old writers, run the reviewed owner
+migration procedure and reapply `infra/grant-runtime.sql`. The runtime must have
+SELECT only on `public._sqlx_migrations`; no database/schema ownership or CREATE
+privilege on the database or public/finance schemas is permitted. Startup rejects
+wrong, missing, extra, dirty or altered migration checksums. Readiness checks
+migration metadata at each probe (liveness remains a process check). A readiness
+failure is not an automatic financial write fence for an already running process:
+remove it from service and stop writers, then investigate using the recovery plan.
+Never edit production migration history to force startup. See STABILIZATION.md.

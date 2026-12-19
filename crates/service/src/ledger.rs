@@ -16,6 +16,9 @@ fn hash<T: Serialize>(value: &T) -> Result<[u8; 32], StoreError> {
     Ok(Sha256::digest(serde_json::to_vec(value).map_err(|_| StoreError::Invalid)?).into())
 }
 pub(crate) fn db_error(err: sqlx::Error) -> StoreError {
+    if err.as_database_error().and_then(|e| e.constraint()) == Some("merchant_policy_guard") {
+        return StoreError::StateConflict;
+    }
     match err.as_database_error().and_then(|e| e.code()).as_deref() {
         Some("23503" | "23514" | "23502") => StoreError::Invalid,
         Some("23505") => StoreError::Conflict,
@@ -152,6 +155,21 @@ pub(crate) async fn post_settlement(
     }
     post_reserved(tx, p, id, req, trace, "settlement").await
 }
+pub(crate) async fn post_return(
+    tx: &mut Transaction<'_, Postgres>,
+    p: Principal,
+    id: Uuid,
+    req: &PostJournal,
+    trace: crate::lifecycle::Trace,
+) -> Result<(), StoreError> {
+    if p.role != kepler_payments_domain::Role::RefundRecorder
+        || req.source_system != kepler_payments_domain::refund::JOURNAL_SOURCE
+        || !req.validate()
+    {
+        return Err(StoreError::Forbidden);
+    }
+    post_reserved(tx, p, id, req, trace, "returns").await
+}
 async fn post_reserved(
     tx: &mut Transaction<'_, Postgres>,
     p: Principal,
@@ -178,6 +196,7 @@ pub async fn post(
     if !req.validate()
         || req.source_system == kepler_payments_domain::fx::JOURNAL_SOURCE
         || req.source_system == kepler_payments_domain::settlement::JOURNAL_SOURCE
+        || req.source_system == kepler_payments_domain::refund::JOURNAL_SOURCE
     {
         return Err(StoreError::Invalid);
     }

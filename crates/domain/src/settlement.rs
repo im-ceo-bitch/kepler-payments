@@ -170,7 +170,17 @@ pub struct Position {
     pub accrued_minor: MinorUnits,
     pub reserved_minor: MinorUnits,
     pub paid_minor: MinorUnits,
+    #[serde(default = "zero", skip_serializing_if = "is_zero")]
+    pub refund_reserved_minor: MinorUnits,
+    #[serde(default = "zero", skip_serializing_if = "is_zero")]
+    pub returned_liability_minor: MinorUnits,
     pub eligible: bool,
+}
+fn zero() -> MinorUnits {
+    MinorUnits::new(0).expect("zero")
+}
+fn is_zero(v: &MinorUnits) -> bool {
+    v.get() == 0
 }
 impl Position {
     pub fn outstanding(&self) -> Result<i64, SettlementError> {
@@ -185,6 +195,8 @@ impl Position {
             .get()
             .checked_sub(self.paid_minor.get())
             .and_then(|x| x.checked_sub(self.reserved_minor.get()))
+            .and_then(|x| x.checked_sub(self.refund_reserved_minor.get()))
+            .and_then(|x| x.checked_sub(self.returned_liability_minor.get()))
             .filter(|n| *n >= 0)
             .ok_or(SettlementError::Invalid)
     }
@@ -254,6 +266,96 @@ pub fn allocate(
         })
         .collect()
 }
+fn capture_required_option<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    Option::deserialize(d)
+}
+
+/// Capture accounting state, never a bank balance or permission to dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureAllocation {
+    /// Locally confirmed capture tied to a registered claim, not yet posted.
+    Unallocated,
+    /// Exactly one immutable funding record and journal already exist.
+    Allocated,
+    /// Historical/local evidence without a verified registered dispatch association.
+    Unregistered,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureEvidence {
+    pub capture_event_id: Uuid,
+    pub operation_id: Uuid,
+    pub sequence: i64,
+    pub observed_at: DateTime<Utc>,
+    pub money: Money,
+    pub allocation: CaptureAllocation,
+    #[serde(deserialize_with = "capture_required_option")]
+    pub funding_id: Option<Uuid>,
+    #[serde(deserialize_with = "capture_required_option")]
+    pub journal_id: Option<Uuid>,
+}
+impl CaptureEvidence {
+    pub fn valid(&self) -> bool {
+        !self.capture_event_id.is_nil()
+            && !self.operation_id.is_nil()
+            && self.sequence > 0
+            && self.money.amount_minor.get() > 0
+            && match self.allocation {
+                CaptureAllocation::Allocated => {
+                    self.funding_id.is_some_and(|v| !v.is_nil())
+                        && self.journal_id.is_some_and(|v| !v.is_nil())
+                }
+                _ => self.funding_id.is_none() && self.journal_id.is_none(),
+            }
+    }
+}
+/// Stable sequence cursor, including already-allocated events. A page is a
+/// point-in-time read, not a reservation or authorization for journal creation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureEvidencePage {
+    pub plan_id: Uuid,
+    pub intent_id: Uuid,
+    pub currency: Currency,
+    pub entries: Vec<CaptureEvidence>,
+    #[serde(deserialize_with = "capture_required_option")]
+    pub next_after: Option<i64>,
+}
+impl CaptureEvidencePage {
+    pub fn valid(&self, plan_id: Uuid, after: i64, limit: u32) -> bool {
+        if plan_id.is_nil()
+            || self.plan_id != plan_id
+            || self.intent_id.is_nil()
+            || after < 0
+            || !(1..=100).contains(&limit)
+            || self.entries.len() > limit as usize
+        {
+            return false;
+        }
+        let mut last = after;
+        let mut ids = HashSet::new();
+        let mut operations = HashSet::new();
+        for e in &self.entries {
+            if !e.valid()
+                || e.money.currency != self.currency
+                || e.sequence <= last
+                || !ids.insert(e.capture_event_id)
+                || !operations.insert(e.operation_id)
+            {
+                return false;
+            }
+            last = e.sequence;
+        }
+        match self.next_after {
+            Some(v) => self.entries.len() == limit as usize && v == last && v > after,
+            None => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FundingRequest {
@@ -477,6 +579,49 @@ pub struct BatchView {
     pub events: Vec<BatchEvent>,
 }
 #[cfg(test)]
+mod capture_evidence_tests {
+    use super::*;
+    #[test]
+    fn pagination_and_accounting_identity_are_strict() {
+        let plan = Uuid::new_v4();
+        let entry = CaptureEvidence {
+            capture_event_id: Uuid::new_v4(),
+            operation_id: Uuid::new_v4(),
+            sequence: 4,
+            observed_at: Utc::now(),
+            money: Money {
+                currency: Currency::Usd,
+                amount_minor: MinorUnits::new(2000).unwrap(),
+            },
+            allocation: CaptureAllocation::Unallocated,
+            funding_id: None,
+            journal_id: None,
+        };
+        let mut page = CaptureEvidencePage {
+            plan_id: plan,
+            intent_id: Uuid::new_v4(),
+            currency: Currency::Usd,
+            entries: vec![entry.clone()],
+            next_after: Some(4),
+        };
+        assert!(page.valid(plan, 0, 1));
+        assert!(!page.valid(plan, 4, 1));
+        assert!(!page.valid(Uuid::new_v4(), 0, 1));
+        assert!(!page.valid(plan, 0, 2));
+        page.next_after = None;
+        page.entries[0].allocation = CaptureAllocation::Allocated;
+        assert!(!page.valid(plan, 0, 1));
+        page.entries[0].funding_id = Some(Uuid::new_v4());
+        page.entries[0].journal_id = Some(Uuid::new_v4());
+        assert!(page.valid(plan, 0, 1));
+        page.entries[0].allocation = CaptureAllocation::Unregistered;
+        assert!(!page.valid(plan, 0, 1));
+        page.entries = vec![entry.clone(), entry];
+        assert!(!page.valid(plan, 0, 2));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
@@ -487,6 +632,8 @@ mod tests {
             accrued_minor: MinorUnits::new(0).unwrap(),
             reserved_minor: MinorUnits::new(0).unwrap(),
             paid_minor: MinorUnits::new(0).unwrap(),
+            refund_reserved_minor: zero(),
+            returned_liability_minor: zero(),
             eligible: false,
         }
     }

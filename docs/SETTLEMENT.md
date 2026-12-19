@@ -64,7 +64,7 @@ Positions distinguish four things:
 - reserved — amount in prepared/approved/unknown payable batches;
 - paid — amount recorded after independently verified external payout.
 
-Free accrued liability = accrued - reserved - paid, NOT liquid bank cash. Require
+Free accrued liability = accrued - reserved - paid - refund_reserved - returned_liability (Block 11), NOT liquid bank cash. The two return fields are optional and omitted when zero. See [REFUNDS.md](REFUNDS.md). Require
 service release, due date, approved payment policy and reconciliation of actual funds
 before undertaking any payout outside this service.
 
@@ -173,3 +173,11 @@ actual independently sourced bank evidence, liquidity reconciliation, compliance
 access-control review, external sandbox credentials, production load/recovery tests.
 KYB/KYC, full travel context, refund execution, payout connector and bank reconciliation
 are later blocks. Real provider connectivity and production approval are not claimed.
+
+## Block 12 — pinned merchant contract
+
+For managed tenants, new settlement plans require active merchant review, active registered payable partners, due date no earlier than configured delay from plan creation, and immutable margin cap. Subsequent adjustments cannot exceed pinned margin cap. Existing plans retain terms; suspension does not erase existing obligations. Partner report only describes own exact obligations. See [MERCHANTS.md](MERCHANTS.md).
+
+## Block 18 — capture evidence discovery
+
+GET /v1/settlement/plans/{id}/funding-evidence exposes successful capture observations and their immutable funding/journal association, paged by lifecycle sequence. Role/tenant scoped. Unallocated does not mean paid or settled cash; revalidate via the existing explicit funding command. See [banking activation](BANKING_ACTIVATION_18.md).

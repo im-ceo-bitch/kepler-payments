@@ -561,6 +561,14 @@ pub mod outbox {
         DraftCreated,
         #[serde(rename = "payment.lifecycle.changed.v1")]
         LifecycleChanged,
+        #[serde(rename = "settlement.changed.v1")]
+        SettlementChanged,
+        #[serde(rename = "travel.changed.v1")]
+        TravelChanged,
+        #[serde(rename = "refund.changed.v1")]
+        RefundChanged,
+        #[serde(rename = "dispute.changed.v1")]
+        DisputeChanged,
     }
     #[derive(Debug, Clone, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -585,11 +593,113 @@ pub mod outbox {
         pub operation_phase: Phase,
         pub operation_money: Money,
     }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum SettlementKind {
+        PlanCreated,
+        CaptureAllocated,
+        ObligationAdjusted,
+        EligibilityChanged,
+        BatchPrepared,
+        BatchApproved,
+        BatchUnknown,
+        BatchSettled,
+        BatchCanceled,
+    }
+    fn required_option<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+        d: D,
+    ) -> Result<Option<T>, D::Error> {
+        Option::<T>::deserialize(d)
+    }
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct SettlementPayload {
+        pub kind: SettlementKind,
+        pub record_id: Uuid,
+        pub intent_id: Uuid,
+        #[serde(deserialize_with = "required_option")]
+        pub plan_id: Option<Uuid>,
+        #[serde(deserialize_with = "required_option")]
+        pub batch_id: Option<Uuid>,
+    }
+    impl SettlementPayload {
+        fn valid(&self, resource: Uuid) -> bool {
+            use SettlementKind::*;
+            let plan = matches!(
+                self.kind,
+                PlanCreated | CaptureAllocated | ObligationAdjusted | EligibilityChanged
+            );
+            self.intent_id == resource
+                && !self.record_id.is_nil()
+                && if plan {
+                    self.plan_id.is_some_and(|id| !id.is_nil()) && self.batch_id.is_none()
+                } else {
+                    self.batch_id.is_some_and(|id| !id.is_nil()) && self.plan_id.is_none()
+                }
+        }
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum TravelRecordKind {
+        Contract,
+        Attempt,
+        Reduction,
+        ServiceReport,
+    }
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct TravelPayload {
+        pub kind: TravelRecordKind,
+        pub record_id: Uuid,
+        pub booking_id: Uuid,
+        #[serde(deserialize_with = "required_option")]
+        pub intent_id: Option<Uuid>,
+    }
+    impl TravelPayload {
+        fn valid(&self, resource: Uuid) -> bool {
+            self.booking_id == resource
+                && !self.record_id.is_nil()
+                && (self.record_id == resource) == (self.kind == TravelRecordKind::Contract)
+                && if self.kind == TravelRecordKind::Attempt {
+                    self.intent_id.is_some_and(|id| !id.is_nil())
+                } else {
+                    self.intent_id.is_none()
+                }
+        }
+    }
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub struct ReturnPayload {
+        pub case_id: Uuid,
+        pub intent_id: Uuid,
+        #[serde(deserialize_with = "required_option")]
+        pub event_id: Option<Uuid>,
+        pub status: kepler_payments_domain::refund::Status,
+        pub revision: i64,
+    }
+    impl ReturnPayload {
+        fn valid(&self, resource: Uuid, refund: bool) -> bool {
+            use kepler_payments_domain::refund::Status::*;
+            self.intent_id == resource
+                && !self.case_id.is_nil()
+                && if self.revision == 0 {
+                    self.event_id.is_none()
+                        && self.status == if refund { Requested } else { Opened }
+                } else {
+                    self.revision > 0
+                        && self.event_id.is_some_and(|id| !id.is_nil())
+                        && !matches!(self.status, Requested | Opened)
+                }
+        }
+    }
     #[derive(Debug, Clone, Serialize, Deserialize)]
     #[serde(untagged)]
     pub enum Payload {
         Draft(DraftPayload),
         Lifecycle(LifecyclePayload),
+        Settlement(SettlementPayload),
+        Travel(TravelPayload),
+        Return(ReturnPayload),
     }
     #[derive(Debug, Clone, Serialize, Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -640,6 +750,24 @@ pub mod outbox {
                 {
                     Ok(())
                 }
+                (EventType::SettlementChanged, Payload::Settlement(s))
+                    if s.valid(self.resource_id) =>
+                {
+                    Ok(())
+                }
+                (EventType::TravelChanged, Payload::Travel(t)) if t.valid(self.resource_id) => {
+                    Ok(())
+                }
+                (EventType::RefundChanged, Payload::Return(r))
+                    if r.valid(self.resource_id, true) =>
+                {
+                    Ok(())
+                }
+                (EventType::DisputeChanged, Payload::Return(r))
+                    if r.valid(self.resource_id, false) =>
+                {
+                    Ok(())
+                }
                 _ => Err(ProtocolError::Mismatch),
             }
         }
@@ -659,3 +787,7 @@ pub mod outbox {
 }
 
 pub mod routing;
+
+pub mod checkout;
+
+pub mod risk;

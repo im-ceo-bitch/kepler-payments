@@ -2,7 +2,10 @@
 pub mod fx;
 pub mod ledger;
 pub mod lifecycle;
+pub mod merchant;
+pub mod refund;
 pub mod settlement;
+pub mod travel;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
@@ -170,6 +173,23 @@ pub enum Role {
     SettlementOperator,
     SettlementApprover,
     SettlementRecorder,
+    TravelReader,
+    TravelOperator,
+    RefundReader,
+    RefundOperator,
+    RefundApprover,
+    RefundRecorder,
+    MerchantReader,
+    MerchantOperator,
+    MerchantReviewer,
+    PartnerReader,
+    CheckoutReader,
+    CheckoutOperator,
+    FinancialAnalyst,
+    FinancialAuditor,
+    ReconciliationImporter,
+    RiskApprover,
+    RiskReviewer,
 }
 impl Role {
     pub fn parse(value: &str) -> Option<Self> {
@@ -189,6 +209,23 @@ impl Role {
             "settlement_operator" => Some(Self::SettlementOperator),
             "settlement_approver" => Some(Self::SettlementApprover),
             "settlement_recorder" => Some(Self::SettlementRecorder),
+            "travel_reader" => Some(Self::TravelReader),
+            "travel_operator" => Some(Self::TravelOperator),
+            "refund_reader" => Some(Self::RefundReader),
+            "refund_operator" => Some(Self::RefundOperator),
+            "refund_approver" => Some(Self::RefundApprover),
+            "refund_recorder" => Some(Self::RefundRecorder),
+            "merchant_reader" => Some(Self::MerchantReader),
+            "merchant_operator" => Some(Self::MerchantOperator),
+            "merchant_reviewer" => Some(Self::MerchantReviewer),
+            "partner_reader" => Some(Self::PartnerReader),
+            "checkout_reader" => Some(Self::CheckoutReader),
+            "checkout_operator" => Some(Self::CheckoutOperator),
+            "financial_analyst" => Some(Self::FinancialAnalyst),
+            "financial_auditor" => Some(Self::FinancialAuditor),
+            "reconciliation_importer" => Some(Self::ReconciliationImporter),
+            "risk_approver" => Some(Self::RiskApprover),
+            "risk_reviewer" => Some(Self::RiskReviewer),
             _ => None,
         }
     }
@@ -209,6 +246,23 @@ impl Role {
             Self::SettlementOperator => "settlement_operator",
             Self::SettlementApprover => "settlement_approver",
             Self::SettlementRecorder => "settlement_recorder",
+            Self::TravelReader => "travel_reader",
+            Self::TravelOperator => "travel_operator",
+            Self::RefundReader => "refund_reader",
+            Self::RefundOperator => "refund_operator",
+            Self::RefundApprover => "refund_approver",
+            Self::RefundRecorder => "refund_recorder",
+            Self::MerchantReader => "merchant_reader",
+            Self::MerchantOperator => "merchant_operator",
+            Self::MerchantReviewer => "merchant_reviewer",
+            Self::PartnerReader => "partner_reader",
+            Self::CheckoutReader => "checkout_reader",
+            Self::CheckoutOperator => "checkout_operator",
+            Self::FinancialAnalyst => "financial_analyst",
+            Self::FinancialAuditor => "financial_auditor",
+            Self::ReconciliationImporter => "reconciliation_importer",
+            Self::RiskApprover => "risk_approver",
+            Self::RiskReviewer => "risk_reviewer",
         }
     }
     pub const fn can_write(self) -> bool {
@@ -262,6 +316,21 @@ impl Role {
     pub const fn can_record_settlement(self) -> bool {
         matches!(self, Self::SettlementRecorder)
     }
+    pub const fn can_read_travel(self) -> bool {
+        matches!(self, Self::TravelReader | Self::TravelOperator)
+    }
+    pub const fn can_operate_travel(self) -> bool {
+        matches!(self, Self::TravelOperator)
+    }
+    pub const fn can_read_refund(self) -> bool {
+        matches!(
+            self,
+            Self::RefundReader | Self::RefundOperator | Self::RefundApprover | Self::RefundRecorder
+        )
+    }
+    pub const fn can_read_checkout(self) -> bool {
+        matches!(self, Self::CheckoutReader | Self::CheckoutOperator)
+    }
     pub fn capabilities(self) -> Vec<&'static str> {
         match self {
             Self::IntentReader => vec!["payment_intents.draft.read"],
@@ -304,6 +373,46 @@ impl Role {
                 "settlement.cancel",
             ],
             Self::SettlementRecorder => vec!["settlement.read", "settlement.record"],
+            Self::MerchantReader => vec!["merchant.read", "partner.read", "merchant.report"],
+            Self::MerchantOperator => vec![
+                "merchant.read",
+                "partner.read",
+                "merchant.report",
+                "merchant.register",
+                "partner.register",
+            ],
+            Self::MerchantReviewer => vec![
+                "merchant.read",
+                "partner.read",
+                "merchant.report",
+                "merchant.review",
+                "partner.review",
+                "merchant.configure",
+            ],
+            Self::PartnerReader => vec![
+                "partner.self.read",
+                "partner.self.report",
+                "partner.self.events",
+            ],
+            Self::CheckoutReader => vec!["checkout.read"],
+            Self::CheckoutOperator => vec!["checkout.read", "checkout.create"],
+            Self::FinancialAnalyst => vec!["financial_intelligence.read"],
+            Self::FinancialAuditor => vec!["risk.read", "reconciliation.read", "audit.read"],
+            Self::ReconciliationImporter => vec!["reconciliation.import", "reconciliation.read"],
+            Self::RiskApprover => vec!["risk.read", "risk.release"],
+            Self::RiskReviewer => vec!["risk.read", "risk.hold"],
+            Self::RefundReader => vec!["refund.read"],
+            Self::RefundOperator => vec!["refund.read", "refund.request", "refund.claim"],
+            Self::RefundApprover => vec!["refund.read", "refund.approve", "refund.cancel"],
+            Self::RefundRecorder => vec!["refund.read", "refund.record", "dispute.record"],
+            Self::TravelReader => vec!["travel.read"],
+            Self::TravelOperator => vec![
+                "travel.read",
+                "travel.register",
+                "travel.issue",
+                "travel.reduce",
+                "travel.report",
+            ],
         }
     }
 }

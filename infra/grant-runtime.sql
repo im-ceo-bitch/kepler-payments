@@ -1,6 +1,10 @@
 -- Invoke with psql -v runtime_role=kepler_runtime -f infra/grant-runtime.sql as migration owner.
 \set ON_ERROR_STOP on
 BEGIN;
+-- Migration metadata is read-only to verify the embedded release on startup/readiness.
+GRANT USAGE ON SCHEMA public TO :"runtime_role";
+REVOKE ALL ON public._sqlx_migrations FROM :"runtime_role";
+GRANT SELECT ON public._sqlx_migrations TO :"runtime_role";
 GRANT USAGE ON SCHEMA kepler_payments TO :"runtime_role";
 GRANT SELECT ON kepler_payments.tenants, kepler_payments.service_credentials TO :"runtime_role";
 GRANT SELECT, INSERT ON kepler_payments.payment_intents, kepler_payments.idempotency_records TO :"runtime_role";
@@ -30,4 +34,22 @@ REVOKE UPDATE,DELETE,TRUNCATE ON kepler_payments.fx_quotes,kepler_payments.fx_co
 GRANT SELECT,INSERT ON kepler_payments.settlement_plans,kepler_payments.settlement_components,kepler_payments.settlement_funding,kepler_payments.settlement_funding_lines,kepler_payments.settlement_adjustments,kepler_payments.settlement_releases,kepler_payments.settlement_batches,kepler_payments.settlement_batch_lines,kepler_payments.settlement_batch_events TO :"runtime_role";
 GRANT SELECT ON kepler_payments.settlement_positions,kepler_payments.settlement_batch_status TO :"runtime_role";
 REVOKE UPDATE,DELETE,TRUNCATE ON kepler_payments.settlement_plans,kepler_payments.settlement_components,kepler_payments.settlement_funding,kepler_payments.settlement_funding_lines,kepler_payments.settlement_adjustments,kepler_payments.settlement_releases,kepler_payments.settlement_batches,kepler_payments.settlement_batch_lines,kepler_payments.settlement_batch_events FROM :"runtime_role";
+GRANT SELECT, INSERT ON kepler_payments.travel_records TO :"runtime_role";
+GRANT SELECT ON kepler_payments.travel_components,kepler_payments.travel_installments,kepler_payments.travel_attempt_state,kepler_payments.travel_positions TO :"runtime_role";
+REVOKE UPDATE,DELETE,TRUNCATE ON kepler_payments.travel_records FROM :"runtime_role";
+GRANT SELECT, INSERT ON kepler_payments.refund_cases,kepler_payments.refund_events TO :"runtime_role";
+GRANT SELECT ON kepler_payments.refund_case_state,kepler_payments.refund_allocations,kepler_payments.refund_capacity,kepler_payments.travel_refund_amounts TO :"runtime_role";
+REVOKE UPDATE,DELETE,TRUNCATE ON kepler_payments.refund_cases,kepler_payments.refund_events FROM :"runtime_role";
+GRANT SELECT,INSERT ON kepler_payments.organization_records,kepler_payments.merchant_plan_terms,kepler_payments.partner_notifications TO :"runtime_role";
+GRANT SELECT ON kepler_payments.organization_current TO :"runtime_role";
+REVOKE UPDATE,DELETE,TRUNCATE ON kepler_payments.organization_records,kepler_payments.merchant_plan_terms,kepler_payments.partner_notifications FROM :"runtime_role";
+GRANT SELECT,INSERT ON kepler_payments.checkout_sessions TO :"runtime_role";
+REVOKE UPDATE,DELETE,TRUNCATE ON kepler_payments.checkout_sessions FROM :"runtime_role";
+GRANT SELECT ON kepler_payments.risk_policies,kepler_payments.audit_events TO :"runtime_role";
+GRANT SELECT,INSERT ON kepler_payments.risk_reviews,kepler_payments.capture_reconciliation_reports TO :"runtime_role";
+REVOKE INSERT,UPDATE,DELETE,TRUNCATE ON kepler_payments.risk_policies FROM :"runtime_role";
+REVOKE UPDATE,DELETE,TRUNCATE ON kepler_payments.risk_reviews,kepler_payments.capture_reconciliation_reports,kepler_payments.audit_events FROM :"runtime_role";
+GRANT SELECT,INSERT ON kepler_payments.request_rate_buckets TO :"runtime_role";
+GRANT UPDATE (minute_at,used) ON kepler_payments.request_rate_buckets TO :"runtime_role";
+REVOKE DELETE,TRUNCATE ON kepler_payments.request_rate_buckets FROM :"runtime_role";
 COMMIT;

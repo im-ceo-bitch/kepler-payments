@@ -1,6 +1,6 @@
-# Verification report — cumulative Blocks 01–08
+# Verification report — cumulative Blocks 01–12
 
-The sections below Blocks 01–04 are historical and describe the environment at those deliveries. See the final Block 08 section for the current runtime verification. No production release is claimed.
+The sections below Blocks 01–04 are historical and describe the environment at those deliveries. See [Block 18 verification](VERIFICATION_BLOCK_18.md) for the latest actual runtime verification; the earlier sections retain their historical results. No production release is claimed.
 
 ## Actually executed in authoring environment
 - Parsed all 5 TOML manifests/configurations successfully.
@@ -268,7 +268,7 @@ actual iumrah infrastructure was touched. No external Stripe credentials were pr
 the same opt-in network test is explicitly ignored, not counted as passed.
 Block 09 was started in the next delivery.
 
-## Block 09 — executed partner settlement verification (current)
+## Block 09 — executed partner settlement verification (historical)
 
 Base: verified Block 08 archive SHA-256
 1d9d800cb764af4bc023052c05aef1f53d5acfc738955cc376cad120cae07ed3.
@@ -321,4 +321,140 @@ The opt-in external Stripe sandbox test remains ignored: credentials and network
 access to the test account are not provided. Settlement confirmation records a
 trusted independently verified external evidence reference; no executor or external
 proof verification is linked. No claim of license/certification or production readiness.
-Block 10 not started.
+Block 10 follows below.
+
+## Block 10 — Travel Payment Engine (historical)
+
+Base: exact Block 09 archive. 7 added, 16 modified, 0 deleted; root-relative
+overlay only. Rust 1.94.0 and PostgreSQL 16.13. No dependency changes.
+
+| Check | Actual result |
+|---|---|
+| cargo fmt --all -- --check | Passed |
+| cargo clippy --workspace --all-targets --all-features --locked -- -D warnings | Passed |
+| cargo build --workspace --release --locked --bins | Passed (1m 41s) |
+| Fresh schema | All 10 migrations and explicit grants applied to disposable kepler10_test |
+| Re-run of final suite on that local schema 10 database | 63 passed, 0 failed, 1 ignored |
+| Existing schema 9 database with fixture financial history | Applied 0010 and grants, prior schema version 9 confirmed |
+| Final all-feature suite after schema 9 upgrade | 63 passed, 0 failed, 1 ignored |
+| All eight previous/new read-only integrity SQL scripts | Executed on both DBs; no invariant violations (summary rows expected) |
+| API contract | 43 paths, 48 unique operation IDs, 83 schemas, 662 resolved local references; previous 37 path objects identical; 14 persisted travel/outbox documents validated |
+| Cached cargo audit (no network refresh) | 268 dependencies, 1659 advisories; no vulnerability findings, one existing unsuppressed Chrono unmaintained warning RUSTSEC-2026-0543 |
+| External Stripe sandbox, live backend/Cloudflare, Docker, GitHub remote CI, production load/restore | Not executed |
+
+Tests cover exact schedules up to i64::MAX, property-generated integer budgets,
+canonicalization, traveler/group/corporate constraints, invalid splits,
+idempotency, concurrent issue with one winner, generic intent bypass, cross-tenant
+and role denial, unauthorized plan substitution, deadline fencing, service quantity
+monotonicity, confirmed capture through test-only provider and exact allocation,
+unallocated capture blocks further issuance, reduction-before-charge, draft cancellation,
+paid reduction as credit required, no-tenant reads, owner-level immutability, outbox
+cardinality, and historical generic booking registration rejection. Tests do not use
+actual money. The first integration run caught a guard conflict reported incorrectly
+as 503; lifecycle mapping was corrected to 409 and subsequent suites passed.
+
+Existing Stripe credentialed test remains ignored (requires network and account).
+No backend code changed. Real authoritative quote/mapping and consumer wiring
+are required; block does not provide live refund execution or credit resolution.
+
+## Block 11 — Refund & Dispute Engine (historical)
+
+Base: verified Block 09 snapshot and Block 10 overlay. Rust 1.94.0,
+PostgreSQL 16.13 on an isolated local test cluster; no real credentials or funds.
+
+| Check | Actual result |
+|---|---|
+| cargo fmt --all -- --check | Passed |
+| cargo test --workspace --locked --all-targets --all-features -- --test-threads=4 | 65 passed, 0 failed, 1 ignored (Stripe requires explicit sandbox credentials) |
+| cargo clippy --workspace --locked --all-targets --all-features -- -D warnings | Passed |
+| PostgreSQL migrations 0001–0011 | Applied in test DB; runtime grants verified |
+| Upgrade with persisted Block 10 travel fixture | Prior Block 10 Rust fixture test passed; 0011 SQL executed in a single transaction via psql over 7 existing travel records, then grant refresh and both return/travel audits passed |
+| Existing infra/*-integrity.sql audits | Passed on test DB |
+| New infra/refund-integrity.sql | Passed; six cases, eighteen revisions and twenty-four outbox messages across retained test runs |
+| OpenAPI | 50 paths, 55 operations; 778 local references resolved; 97 JSON Schemas validated against Draft 2020-12; previous 43 paths unchanged |
+| Actual persisted response schemas | 6 cases, 18 events, 24 outbox payloads and 6 read views validated |
+
+The integration suite includes competing return reservations, lost-response
+uncertainty, distinct credentials, unauthorized access, exact evidence amounts,
+success replay, immutable accounting, partial and full refunds, supplier
+liability versus explicit loss on already-paid components, cancellation before
+claim, payout fencing, travel credit reconciliation, dispute debit/loss/recovery,
+outbox and RLS. Existing tests retained.
+
+Upgrade test note: a shared Cargo target reused artifacts from the stage 10
+workspace and caused an admin CLI retry to fail at build/cache resolution.
+The actual stage 11 full workspace tests and lint had already passed before
+that cache collision. The separate populated upgrade was verified directly by
+transactional psql (not SQLx migration bookkeeping), then grants and audits.
+Use an independent build cache per checkout in CI. No production upgrade was run.
+
+Not run this delivery: external Stripe sandbox credential test; live refund/
+chargeback submission or signed refund event ingestion; fresh dependency audit,
+release optimization build, Docker/Compose runtime, actual GitHub workflow,
+production backup recovery or load testing. Cargo.lock and all previous
+migrations preserved; CI retains dependency audit, release/container build gates.
+No external partner integration or compliance claim.
+
+## Block 12 — Merchant & Partner API (historical)
+
+Base: verified preceding 111-file Block 11 tree. Rust 1.94.0 and PostgreSQL
+16.13, isolated disposable local test environment. Existing sources, fixtures
+and test-only adapters are not evidence of live bank operation.
+
+| Verification | Actual result |
+|---|---|
+| cargo fmt --all -- --check | Passed |
+| cargo test --workspace --locked --all-targets --all-features -- --test-threads=4 | 70 passed, 0 failed, 1 ignored (requires explicit Stripe sandbox credentials) |
+| cargo clippy --workspace --locked --all-targets --all-features -- -D warnings | Passed |
+| SQLx migration upgrade, 0012 on populated stage-11 DB clone | Passed via actual admin migrate; minimum runtime grants reapplied |
+| Independent SQL integrity audits infra/*-integrity.sql | All executed successfully, including the new organization/partner audit |
+| OpenAPI contract | 62 paths, 69 operations, 961 local references resolved, 116 checked JSON Schemas; 50 previous paths identical |
+| Stored organization and event responses | 24 organization records and 18 projected notices validated against their strict schemas |
+| Existing crypto dependency | Only client dependency references to already-resolved ring and hex added; no version changes |
+
+New end-to-end DB/HTTP test uses two tenants and two partners within one managed
+tenant. It verifies initial pending admission denial, KYC requirement, separate
+reviewer, stale revisions, registration replay, cross-tenant access denial,
+credential issuance before/after approval, immutable partner binding and
+revocation, concurrent daily draft limit, independent authorization headroom,
+missing-plan rejection, pinned margin policy including over-cap adjustment,
+test adapter capture, confirmed settlement allocation, partner-specific
+notifications and financial reports, successful evidence-recorded refund,
+return notice isolation, suspension and stable same-key draft replay.
+Additional domain tests verify exact maximum margin computation at i64 bounds,
+duplicate currency rejection, date bound and review expiry/KYC. SDK test
+authenticates the exact raw webhook payload, expected partner/key, timestamp
+and tampering; another partner feed is rejected. Earlier tests retained.
+The database was upgraded from an actual Block 11 SQLx-migrated populated test
+database, not an empty schema simulation. During development one over-cap
+settlement case returned 400 rather than expected state conflict; corrected
+specific merchant policy mapping, then repeated migration and tests on a
+separate clone, final suite passed. All generated output and test database data
+are excluded from ZIP.
+
+Not performed: real KYB/KYC or external bank credential integration, live
+signed webhook delivery and receiver persistence, dependency advisory audit
+refresh, optimized release/container build, GitHub Actions run, production
+load/backup/restore/deployment and independent security or compliance review.
+The existing CI gates are retained including dependency audit and release build.
+No provider live access, real funds or certifications. Existing legacy tenant
+behavior is preserved intentionally; no legacy merchant migration was attempted.
+
+## Block 13 — Checkout & Financial Intelligence (current)
+
+Base reconstructed from the cumulative Block 09 and incremental Blocks 10–12.
+Actual static checks: TOML and YAML parse; 66 OpenAPI paths and 73 operations;
+all 62 previous paths unchanged; 1012 local references resolved; 123 JSON Schema
+definitions checked; 28 credential roles match the new migration; all 12 earlier
+migration files byte-identical. See incremental manifest and ZIP integrity check.
+
+Written but NOT executed: checkout expiry and period domain unit tests, HTTP/DB
+integration test (tenant isolation, idempotency, disabled routes, role gates,
+immutability, lifecycle status), and extra analytics assertions in existing
+merchant integration scenario. No tests are claimed passed for Block 13.
+Rust/Cargo/rustfmt, PostgreSQL and Docker are absent; toolchain host DNS resolution
+failed. Compiler, formatting, Clippy, actual migration and runtime security
+checks, dependency audit, release/container build and external sandbox were not
+run. The earlier Block 12 test report is historical and not proof for this code.
+The original CI gates are retained, with an additional checkout SQL audit.
+Run `cargo fmt --all` and all CI checks before merging or deploying.

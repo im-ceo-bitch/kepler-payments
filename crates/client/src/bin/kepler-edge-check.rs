@@ -31,6 +31,12 @@ async fn check() -> Result<(), Box<dyn std::error::Error>> {
         &secret("CF_ACCESS_CLIENT_SECRET")?,
         &secret("KEPLER_PAYMENTS_TOKEN")?,
     )?;
+    // Optional strict role check; the staging workflow always requires a read-only key.
+    if let Ok(expected) = env::var("KEPLER_EDGE_EXPECT_ROLE") {
+        if expected != "intent_reader" || client.context(Uuid::new_v4()).await?.role != expected {
+            return Err("edge probe requires the expected intent_reader role".into());
+        }
+    }
     client.check_access_boundary().await?;
     println!("edge check passed: expected tenant and v1 context; both credential layers required; money movement disabled");
     Ok(())

@@ -1,11 +1,12 @@
 openapi: 3.1.0
 info:
-  title: Kepler Payments Foundation, Ledger, Lifecycle, Providers, Reliability, Routing, FX & Settlement API
+  title: Kepler Payments API — Blocks 01–14
   version: 0.1.0
-  description: Private v1 API. Immutable draft descriptors, append-only accounting journals, durable payment lifecycle
-    commands. No actual movement of money. Cloudflare Access service authentication at ingress and independent serviceBearer
-    at origin. No external provider outcome endpoint. Optional offline Stripe sandbox executor is separate from this API;
-    no live adapters or HTTP provider execution endpoint. Bound follow-up commands are validated against the registered capabilities. At-least-once outbox leases require event_consumer; the separate sandbox webhook endpoint has its own specification.
+  description: Private v1 API. Immutable draft descriptors, append-only accounting journals, durable payment lifecycle commands.
+    No actual movement of money. Cloudflare Access service authentication at ingress and independent serviceBearer at origin.
+    No external provider outcome endpoint. Optional offline Stripe sandbox executor is separate from this API; no live adapters
+    or HTTP provider execution endpoint. Bound follow-up commands are validated against the registered capabilities. At-least-once
+    outbox leases require event_consumer; the separate sandbox webhook endpoint has its own specification.
 servers:
 - url: http://127.0.0.1:8080
   description: Local development only; staging/production use private HTTPS ingress.
@@ -59,11 +60,22 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: &id001
+                $ref: '#/components/schemas/Error'
   /v1/payment-intents:
     post:
       operationId: createDraftPaymentIntent
-      description: Requires intent_writer. Idempotency is scoped to tenant and operation. Same key with changed
-        validated payload returns 409. No authorization or capture.
+      description: Requires intent_writer. Idempotency is scoped to tenant and operation. Same key with changed validated
+        payload returns 409. No authorization or capture.
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       - name: Idempotency-Key
@@ -130,11 +142,21 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/payment-intents/{id}:
     get:
       operationId: getDraftPaymentIntent
-      description: Requires intent_reader or intent_writer. Foreign tenant IDs return 404. This is the immutable
-        original draft descriptor; use the lifecycle endpoint with a dedicated credential for current payment state.
+      description: Requires intent_reader or intent_writer. Foreign tenant IDs return 404. This is the immutable original
+        draft descriptor; use the lifecycle endpoint with a dedicated credential for current payment state.
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       - name: id
@@ -165,6 +187,16 @@ paths:
           $ref: '#/components/responses/Error'
         '403':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/ledger/accounts:
     get:
       operationId: listLedgerAccounts
@@ -200,11 +232,21 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
     post:
       operationId: createLedgerAccount
       description: Create one immutable account definition (unique code and currency per tenant). Requires ledger_writer.
-        Retry uncertain responses only with original key and identical request. Conflicting business identifier
-        or key returns 409. No funds movement.
+        Retry uncertain responses only with original key and identical request. Conflicting business identifier or key returns
+        409. No funds movement.
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       - name: Idempotency-Key
@@ -266,6 +308,16 @@ paths:
           $ref: '#/components/responses/Error'
         '415':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/ledger/accounts/{id}:
     get:
       operationId: getLedgerAccount
@@ -302,6 +354,16 @@ paths:
           $ref: '#/components/responses/Error'
         '404':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/ledger/accounts/{id}/balance:
     get:
       operationId: getLedgerBalance
@@ -338,6 +400,16 @@ paths:
           $ref: '#/components/responses/Error'
         '404':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/ledger/journals:
     get:
       operationId: listLedgerJournals
@@ -373,11 +445,21 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
     post:
       operationId: postLedgerJournal
-      description: Post balanced journal atomically. A source event may be recorded only once per tenant; a reversal
-        is full, exact and unique. Requires ledger_writer. Retry uncertain responses only with original key and
-        identical request. Conflicting business identifier or key returns 409. No funds movement.
+      description: Post balanced journal atomically. A source event may be recorded only once per tenant; a reversal is full,
+        exact and unique. Requires ledger_writer. Retry uncertain responses only with original key and identical request.
+        Conflicting business identifier or key returns 409. No funds movement.
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       - name: Idempotency-Key
@@ -439,6 +521,16 @@ paths:
           $ref: '#/components/responses/Error'
         '415':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/ledger/journals/{id}:
     get:
       operationId: getLedgerJournal
@@ -475,11 +567,21 @@ paths:
           $ref: '#/components/responses/Error'
         '404':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/ledger/trial-balance:
     get:
       operationId: getLedgerTrialBalance
-      description: Compute total debit and credit turnover by currency; only currencies with postings are returned.
-        Requires ledger_reader or ledger_writer.
+      description: Compute total debit and credit turnover by currency; only currencies with postings are returned. Requires
+        ledger_reader or ledger_writer.
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       responses:
@@ -504,19 +606,29 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/payment-intents/{id}/lifecycle:
     get:
       operationId: getPaymentLifecycle
-      description: Requires payment_reader, payment_operator or payment_executor. Current authoritative orchestration
-        state; no provider balance guarantee.
+      description: Requires payment_reader, payment_operator or payment_executor. Current authoritative orchestration state;
+        no provider balance guarantee.
       parameters:
-      - &id001
-        $ref: '#/components/parameters/CorrelationId'
       - &id002
+        $ref: '#/components/parameters/CorrelationId'
+      - &id003
         name: id
         in: path
         required: true
-        schema: &id009
+        schema: &id014
           type: string
           format: uuid
       responses:
@@ -531,23 +643,33 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PaymentLifecycle'
-        '400': &id003
+        '400': &id004
           $ref: '#/components/responses/Error'
-        '401': &id004
+        '401': &id005
           $ref: '#/components/responses/Unauthorized'
-        '403': &id005
+        '403': &id006
           $ref: '#/components/responses/Error'
-        '404': &id006
+        '404': &id007
           $ref: '#/components/responses/Error'
-        '503': &id007
+        '503': &id008
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/payment-intents/{id}/lifecycle/history:
     get:
       operationId: listPaymentLifecycleHistory
       description: Same roles as getPaymentLifecycle. Cursor after is exclusive; use last returned sequence.
       parameters:
-      - *id001
       - *id002
+      - *id003
       - name: after
         in: query
         schema:
@@ -577,21 +699,32 @@ paths:
                 items:
                   $ref: '#/components/schemas/PaymentLifecycleEvent'
                 maxItems: 100
-        '400': *id003
-        '401': *id004
-        '403': *id005
-        '404': *id006
-        '503': *id007
+        '400': *id004
+        '401': *id005
+        '403': *id006
+        '404': *id007
+        '503': *id008
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/payment-intents/{id}/lifecycle/commands:
     post:
       operationId: submitPaymentCommand
-      description: Requires payment_operator. Keys scoped to tenant and intent across command kinds. 202 means durable
-        acceptance, not bank success; no automatic dispatch. Draft cancellation is local and does not move money.
-        Replay is the original snapshot, not current status. Read current lifecycle after a timeout. Registered follow-up commands must match
-        the route capability; an unsupported operation is rejected before queueing (400), a disabled route is a state conflict (409).
+      description: Requires payment_operator. Keys scoped to tenant and intent across command kinds. 202 means durable acceptance,
+        not bank success; no automatic dispatch. Draft cancellation is local and does not move money. Replay is the original
+        snapshot, not current status. Read current lifecycle after a timeout. Registered follow-up commands must match the
+        route capability; an unsupported operation is rejected before queueing (400), a disabled route is a state conflict
+        (409).
       parameters:
-      - *id001
       - *id002
+      - *id003
       - name: Idempotency-Key
         in: header
         required: true
@@ -650,22 +783,32 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PaymentLifecycle'
-        '400': *id003
-        '401': *id004
-        '403': *id005
-        '404': *id006
-        '503': *id007
+        '400': *id004
+        '401': *id005
+        '403': *id006
+        '404': *id007
+        '503': *id008
         '409':
           $ref: '#/components/responses/Error'
         '413':
           $ref: '#/components/responses/Error'
         '415':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/providers:
     get:
       operationId: listProviderRoutes
-      description: Requires payment_reader, payment_operator or payment_executor. Tenant-scoped capability declarations,
-        not live availability. Ordered by UUID, exclusive after cursor. No credentials or account reference.
+      description: Requires payment_reader, payment_operator or payment_executor. Tenant-scoped capability declarations, not
+        live availability. Ordered by UUID, exclusive after cursor. No credentials or account reference.
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       - name: after
@@ -703,10 +846,22 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/outbox/claim:
     post:
       operationId: claimFinancialEvent
-      description: Requires event_consumer. Returns one 60-second tenant-scoped lease or null. Retried calls can acquire distinct events; lost leases become available after expiry. Stable event ID is the receiver deduplication key. No guaranteed delivery order.
+      description: Requires event_consumer. Returns one 60-second tenant-scoped lease or null. Retried calls can acquire distinct
+        events; lost leases become available after expiry. Stable event ID is the receiver deduplication key. No guaranteed
+        delivery order.
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       responses:
@@ -731,10 +886,22 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/outbox/{id}/complete:
     post:
       operationId: completeFinancialEventLease
-      description: Requires event_consumer. Acknowledge only after the receiver commits its deduplicated effects. Retry defers delivery with capped exponential backoff. Completion is fenced by actor, event and lease token; identical completion of the same lease is idempotent. Stale lease or opposing completion returns 409.
+      description: Requires event_consumer. Acknowledge only after the receiver commits its deduplicated effects. Retry defers
+        delivery with capped exponential backoff. Completion is fenced by actor, event and lease token; identical completion
+        of the same lease is idempotent. Stale lease or opposing completion returns 409.
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       - name: id
@@ -769,12 +936,22 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/payment-intents/{id}/routing/plan:
     post:
       operationId: planPaymentRoute
-      description: Payment operator only. Selects initial authorization route from immutable amount, country, method,
-        capabilities, policy, fresh health and historical observations. No candidate is a durable decision with selected_route_id
-        null. A newer plan invalidates the older one. No dispatch or financial movement.
+      description: Payment operator only. Selects initial authorization route from immutable amount, country, method, capabilities,
+        policy, fresh health and historical observations. No candidate is a durable decision with selected_route_id null.
+        A newer plan invalidates the older one. No dispatch or financial movement.
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       - name: id
@@ -838,11 +1015,20 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/payment-intents/{id}/routing/decisions:
     get:
       operationId: listRoutingDecisions
-      description: Requires payment_reader, operator or executor. Append-only tenant-scoped audit by exclusive revision
-        cursor.
+      description: Requires payment_reader, operator or executor. Append-only tenant-scoped audit by exclusive revision cursor.
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       - name: id
@@ -891,11 +1077,21 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/fx/rates:
     get:
       operationId: getCurrentFxRate
-      description: Requires fx_reader, fx_quoter or fx_poster. Latest active explicit directional pair; no automatic
-        inversion, triangulation or expired fallback.
+      description: Requires fx_reader, fx_quoter or fx_poster. Latest active explicit directional pair; no automatic inversion,
+        triangulation or expired fallback.
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       - name: source_currency
@@ -960,6 +1156,16 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/fx/rates/{id}:
     get:
       operationId: getFxRateRevision
@@ -996,11 +1202,21 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/fx/quotes:
     post:
       operationId: createFxQuote
-      description: Requires fx_quoter. Creates an internal, non-executable indicative quote from the active directional
-        publication. No bank FX order or balance reservation.
+      description: Requires fx_quoter. Creates an internal, non-executable indicative quote from the active directional publication.
+        No bank FX order or balance reservation.
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       - name: Idempotency-Key
@@ -1062,6 +1278,16 @@ paths:
           $ref: '#/components/responses/Error'
         '415':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/fx/quotes/{id}:
     get:
       operationId: getFxQuote
@@ -1099,11 +1325,21 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/fx/conversions:
     post:
       operationId: recordFxConversion
-      description: 'Requires fx_poster. Trusted finance recording only: independently verified evidence, matching
-        actual amounts, one quote and two atomic balanced journals. No actual movement of money.'
+      description: 'Requires fx_poster. Trusted finance recording only: independently verified evidence, matching actual amounts,
+        one quote and two atomic balanced journals. No actual movement of money.'
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       - name: Idempotency-Key
@@ -1165,6 +1401,16 @@ paths:
           $ref: '#/components/responses/Error'
         '415':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/fx/conversions/{id}:
     get:
       operationId: getFxConversion
@@ -1201,11 +1447,20 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/fx/conversions/{id}/reversal:
     get:
       operationId: getFxReversal
-      description: Requires fx_reader, fx_quoter or fx_poster. Immutable paired book correction. 404 if no correction
-        exists.
+      description: Requires fx_reader, fx_quoter or fx_poster. Immutable paired book correction. 404 if no correction exists.
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       - name: id
@@ -1238,10 +1493,19 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
     post:
       operationId: reverseFxConversion
-      description: Requires fx_poster. Exact two-journal compensation, once per conversion; no new FX rate or bank
-        reversal.
+      description: Requires fx_poster. Exact two-journal compensation, once per conversion; no new FX rate or bank reversal.
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       - name: id
@@ -1309,11 +1573,20 @@ paths:
           $ref: '#/components/responses/Error'
         '415':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/payment-intents/{id}/settlement-plan:
     post:
       operationId: createSettlementPlan
-      description: Requires settlement_operator. Immutable split; before capture. Single intent currency; no money
-        movement.
+      description: Requires settlement_operator. Immutable split; before capture. Single intent currency; no money movement.
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       - name: id
@@ -1383,6 +1656,16 @@ paths:
           $ref: '#/components/responses/Error'
         '415':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
     get:
       operationId: getSettlementPlanForIntent
       description: Requires any settlement role. Tenant scoped.
@@ -1420,6 +1703,16 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/settlement/plans/{id}:
     get:
       operationId: getSettlementPlan
@@ -1458,11 +1751,87 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/settlement/plans/{id}/funding-evidence:
+    get:
+      operationId: listSettlementCaptureEvidence
+      description: >-
+        Requires a settlement role. Tenant-scoped, stable ascending lifecycle sequence.
+        Lists confirmed capture observations, including allocated and unregistered evidence.
+        Read only; unallocated does not authorize payment or guarantee allocation.
+        Revisit from after=0 to refresh changed accounting status.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      - name: after
+        in: query
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+          default: 0
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 25
+      responses:
+        '200':
+          description: Resource
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaptureEvidencePage'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/settlement/plans/{id}/funding:
     post:
       operationId: allocateSettlementCapture
-      description: Requires settlement_operator. Allocates a registered provider-confirmed capture once, in event
-        order, with atomic journal. No bank cash assertion.
+      description: Requires settlement_operator. Allocates a registered provider-confirmed capture once, in event order, with
+        atomic journal. No bank cash assertion.
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       - name: id
@@ -1532,11 +1901,21 @@ paths:
           $ref: '#/components/responses/Error'
         '415':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/settlement/plans/{id}/adjustments:
     post:
       operationId: adjustSettlementObligation
-      description: Requires settlement_operator. Reclassifies unallocated budget or unpaid and unreserved accrued
-        liability; not a refund.
+      description: Requires settlement_operator. Reclassifies unallocated budget or unpaid and unreserved accrued liability;
+        not a refund.
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       - name: id
@@ -1606,11 +1985,21 @@ paths:
           $ref: '#/components/responses/Error'
         '415':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/settlement/plans/{id}/releases:
     post:
       operationId: setSettlementEligibility
-      description: Requires settlement_approver. Explicit release or hold; doesn't cancel an existing approved or
-        unknown batch.
+      description: Requires settlement_approver. Explicit release or hold; doesn't cancel an existing approved or unknown
+        batch.
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       - name: id
@@ -1680,6 +2069,16 @@ paths:
           $ref: '#/components/responses/Error'
         '415':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/settlement/funding/{id}:
     get:
       operationId: getSettlementFunding
@@ -1718,6 +2117,16 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/settlement/adjustments/{id}:
     get:
       operationId: getSettlementAdjustment
@@ -1756,6 +2165,16 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/settlement/releases/{id}:
     get:
       operationId: getSettlementRelease
@@ -1794,6 +2213,16 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/settlement/batches:
     post:
       operationId: prepareSettlementBatch
@@ -1860,6 +2289,16 @@ paths:
           $ref: '#/components/responses/Error'
         '415':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
     get:
       operationId: listSettlementBatches
       description: Requires any settlement role. Tenant scoped. UUID ascending pagination, use last ID for after.
@@ -1922,6 +2361,16 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/settlement/batches/{id}:
     get:
       operationId: getSettlementBatch
@@ -1960,11 +2409,21 @@ paths:
           $ref: '#/components/responses/Error'
         '503':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
   /v1/settlement/batches/{id}/commands:
     post:
       operationId: commandSettlementBatch
-      description: Approver approves or cancels independently verified unexecuted batch; recorder marks unknown or
-        confirms independently verified exact payment evidence. Unknown remains reserved. No transfer execution.
+      description: Approver approves or cancels independently verified unexecuted batch; recorder marks unknown or confirms
+        independently verified exact payment evidence. Unknown remains reserved. No transfer execution.
       parameters:
       - $ref: '#/components/parameters/CorrelationId'
       - name: id
@@ -2034,6 +2493,2302 @@ paths:
           $ref: '#/components/responses/Error'
         '415':
           $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/travel/contracts:
+    post:
+      operationId: createTravelContract
+      description: Requires travel_operator. No direct movement of funds.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TravelContract'
+        '201':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TravelContract'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TravelContractRequest'
+  /v1/travel/bookings/{id}/attempts:
+    post:
+      operationId: issueTravelAttempt
+      description: Requires travel_operator. No direct movement of funds.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TravelAttempt'
+        '201':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TravelAttempt'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TravelIssueRequest'
+  /v1/travel/bookings/{id}/reductions:
+    post:
+      operationId: recordTravelReduction
+      description: Requires travel_operator. No direct movement of funds.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TravelReduction'
+        '201':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TravelReduction'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TravelReductionRequest'
+  /v1/travel/bookings/{id}/service-reports:
+    post:
+      operationId: reportTravelService
+      description: Requires travel_operator. No direct movement of funds.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TravelServiceReport'
+        '201':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TravelServiceReport'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TravelServiceReportRequest'
+  /v1/travel/bookings/{id}:
+    get:
+      operationId: getTravelBooking
+      description: Requires travel_reader or travel_operator; tenant-scoped.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TravelView'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/travel/bookings/{id}/events:
+    get:
+      operationId: listTravelEvents
+      description: Requires travel_reader or travel_operator; tenant-scoped.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      - name: after
+        in: query
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 10
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TravelEvent'
+                maxItems: 10
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/refunds:
+    post:
+      operationId: createRefund
+      description: Requires refund_operator. Reserves exact captured amount; no provider dispatch.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReturnCase'
+        '201':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReturnCase'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefundRequest'
+  /v1/disputes:
+    post:
+      operationId: createDispute
+      description: Requires refund_recorder and independently verified opening evidence. No debit on open.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReturnCase'
+        '201':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReturnCase'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DisputeRequest'
+  /v1/returns/{id}/commands:
+    post:
+      operationId: commandReturn
+      description: Requires refund_approver for approve/cancel, refund_operator for claim, refund_recorder for evidence and
+        uncertainty. A claim does not dispatch; replay must never initiate a second submission.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReturnEvent'
+        '201':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReturnEvent'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReturnCommand'
+  /v1/returns/{id}:
+    get:
+      operationId: getReturn
+      description: Requires one of refund_reader, refund_operator, refund_approver, refund_recorder; tenant-scoped.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReturnView'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/returns/{id}/events:
+    get:
+      operationId: listReturnEvents
+      description: Requires one of refund_reader, refund_operator, refund_approver, refund_recorder; tenant-scoped.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      - name: after
+        in: query
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 32
+          default: 10
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ReturnEvent'
+                maxItems: 32
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/payment-intents/{id}/return-capacity:
+    get:
+      operationId: getReturnCapacity
+      description: Requires one of refund_reader, refund_operator, refund_approver, refund_recorder; tenant-scoped.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReturnCapacityView'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/payment-intents/{id}/returns:
+    get:
+      operationId: listIntentReturns
+      description: Requires one of refund_reader, refund_operator, refund_approver, refund_recorder; tenant-scoped.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      - name: after
+        in: query
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 10
+          default: 5
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ReturnView'
+                maxItems: 10
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/merchants:
+    post:
+      operationId: registerMerchant
+      description: Requires merchant_operator. Only own tenant UUID and before first payment intent; starts pending.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Organization'
+        '201':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Organization'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MerchantRegistration'
+    get:
+      operationId: getMerchant
+      description: Requires merchant_reader, merchant_operator or merchant_reviewer. Tenant-scoped.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Organization'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/merchants/commands:
+    post:
+      operationId: commandMerchant
+      description: Requires merchant_reviewer, expected revision, independent review evidence for activation.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Organization'
+        '201':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Organization'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MerchantCommand'
+  /v1/merchants/history:
+    get:
+      operationId: listMerchantHistory
+      description: Requires merchant_reader, merchant_operator or merchant_reviewer. Tenant-scoped.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: after
+        in: query
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 16
+          default: 8
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Organization'
+                maxItems: 16
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/merchants/report:
+    get:
+      operationId: getMerchantReport
+      description: Requires merchant_reader, merchant_operator or merchant_reviewer. Tenant-scoped. UTC date interval [from,
+        until), maximum 31 days; gross flows, no available cash claimed.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: from
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+      - name: until
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MerchantReport'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/partners:
+    post:
+      operationId: registerPartner
+      description: Requires merchant_operator. A partner belongs to the authenticated managed tenant and starts pending.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Organization'
+        '201':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Organization'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PartnerRegistration'
+    get:
+      operationId: listPartners
+      description: Requires merchant_reader, merchant_operator or merchant_reviewer. Tenant-scoped. UUID cursor; rescan for
+        concurrent inserts behind cursor.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: after
+        in: query
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 16
+          default: 8
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Organization'
+                maxItems: 16
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/partners/{id}:
+    get:
+      operationId: getPartner
+      description: Requires merchant_reader, merchant_operator or merchant_reviewer. Tenant-scoped.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Organization'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/partners/{id}/commands:
+    post:
+      operationId: commandPartner
+      description: Requires merchant_reviewer; activate or suspend with expected revision.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'true'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Organization'
+        '201':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                const: 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Organization'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PartnerCommand'
+  /v1/partners/{id}/history:
+    get:
+      operationId: listPartnerHistory
+      description: Requires merchant_reader, merchant_operator or merchant_reviewer. Tenant-scoped.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      - name: after
+        in: query
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 16
+          default: 8
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Organization'
+                maxItems: 16
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/partners/{id}/report:
+    get:
+      operationId: getPartnerReport
+      description: Requires merchant_reader, merchant_operator or merchant_reviewer. Tenant-scoped. Current settlement obligation
+        by currency.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerReport'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/partners/self:
+    get:
+      operationId: getOwnPartner
+      description: Requires partner_reader, bound to exactly one partner by credential. No arbitrary partner ID accepted.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerIdentity'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/partners/self/report:
+    get:
+      operationId: getOwnPartnerReport
+      description: Requires partner_reader, bound to exactly one partner by credential. No arbitrary partner ID accepted.
+        Current obligations, not bank balance.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerReport'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/partners/self/events:
+    get:
+      operationId: getOwnPartnerEvents
+      description: Requires partner_reader, bound to exactly one partner by credential. No arbitrary partner ID accepted.
+        Durable projected invalidation feed, cursor is the final processed sequence; deduplicate event ID.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: after
+        in: query
+        schema:
+          type: integer
+          format: int64
+          minimum: 0
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      responses:
+        '200':
+          description: Immutable original response or current read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PartnerFeed'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/checkout-sessions:
+    post:
+      operationId: createCheckoutSession
+      description: Requires checkout_operator. Existing draft intent only; one open 15-minute session per intent. Money from
+        stored intent, never from checkout request. Same key returns the original session even after expiry. Does not authorize,
+        tokenize or dispatch.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+          pattern: ^[A-Za-z0-9_.:-]+$
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckoutCreateSession'
+      responses:
+        '201':
+          description: Created
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckoutSession'
+        '200':
+          description: Idempotent replay
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckoutSession'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/checkout-sessions/{id}:
+    get:
+      operationId: getCheckoutSession
+      description: Requires checkout_reader or checkout_operator. Expiry never cancels an in-flight payment; payment_status
+        is sourced from Payment Lifecycle.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: Current tenant-scoped read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckoutSessionView'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/checkout-sessions/{id}/payment-methods:
+    get:
+      operationId: getCheckoutPaymentMethods
+      description: Requires checkout_reader or checkout_operator; an open session. Uses existing routing evaluation; empty
+        array when no configured eligible route exists. No provider credentials or guaranteed availability. Recheck at dispatch.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+      responses:
+        '200':
+          description: Current tenant-scoped read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckoutPaymentMethods'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/financial-intelligence/summary:
+    get:
+      operationId: getFinancialIntelligenceSummary
+      description: Requires financial_analyst. UTC half-open interval [from,until), 1 to 366 days; period flows clipped to
+        statement time. Current obligations are a separate all-time snapshot, not period balances or actual bank funds. Gross
+        allocated fees and margin are not actual fees or net profit.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: from
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+      - name: until
+        in: query
+        required: true
+        schema:
+          type: string
+          format: date
+      responses:
+        '200':
+          description: Current tenant-scoped read model
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IntelligenceFinancialReport'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/payment-intents/{id}/risk:
+    get:
+      operationId: readRiskView
+      description: Risk reviewer, risk approver or financial auditor. Duplicate booking count is a signal, not a fraud verdict.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema: &id009
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: Tenant-scoped result
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RiskView'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/payment-intents/{id}/risk/reviews:
+    get:
+      operationId: readRiskReviewHistory
+      description: Risk reviewer, risk approver or financial auditor. At most 50 immutable events after revision.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema: *id009
+      - name: after
+        in: query
+        required: false
+        schema: &id021
+          type: integer
+          minimum: 0
+          maximum: 9223372036854775807
+      responses:
+        '200':
+          description: Tenant-scoped result
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RiskReviewEvent'
+                maxItems: 50
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+    post:
+      operationId: appendRiskReview
+      description: risk_reviewer may hold; risk_approver may release after a different credential placed the hold. Cannot
+        undo a prior dispatch or approve a financial transfer.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema: *id009
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema: &id011
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      responses:
+        '200':
+          description: Tenant-scoped result
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+          content:
+            application/json:
+              schema: &id010
+                $ref: '#/components/schemas/RiskReviewEvent'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '201':
+          description: Tenant-scoped result
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+          content:
+            application/json:
+              schema: *id010
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RiskReviewRequest'
+  /v1/reconciliation/captures:
+    post:
+      operationId: importCaptureReconciliation
+      description: reconciliation_importer. Normalized external capture evidence; maximum 40 lines per side and 31 days. Source
+        digest is provenance supplied by caller, not independent verification. No financial mutation.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema: *id011
+      responses:
+        '200':
+          description: Tenant-scoped result
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+          content:
+            application/json:
+              schema: &id012
+                $ref: '#/components/schemas/CaptureReconciliationReport'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '201':
+          description: Tenant-scoped result
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+            Idempotency-Replayed:
+              schema:
+                type: string
+                enum:
+                - 'true'
+                - 'false'
+          content:
+            application/json:
+              schema: *id012
+        '413':
+          $ref: '#/components/responses/Error'
+        '415':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CaptureReconciliationRequest'
+  /v1/reconciliation/captures/{id}:
+    get:
+      operationId: readCaptureReconciliation
+      description: reconciliation_importer or financial_auditor. Immutable comparison snapshot.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema: *id009
+      responses:
+        '200':
+          description: Tenant-scoped result
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CaptureReconciliationReport'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
+  /v1/audit/payment-intents/{id}:
+    get:
+      operationId: readDraftAudit
+      description: financial_auditor. Draft creation audit only; other histories have separate endpoints.
+      parameters:
+      - $ref: '#/components/parameters/CorrelationId'
+      - name: id
+        in: path
+        required: true
+        schema: *id009
+      responses:
+        '200':
+          description: Tenant-scoped result
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DraftAuditView'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+        '503':
+          $ref: '#/components/responses/Error'
+        '429':
+          description: Authenticated credential budget exhausted; retry after 60 seconds.
+          headers:
+            Retry-After:
+              schema:
+                type: string
+                const: '60'
+          content:
+            application/json:
+              schema: *id001
 components:
   securitySchemes:
     serviceBearer:
@@ -2089,8 +4844,7 @@ components:
           $ref: '#/components/headers/CorrelationId'
       content:
         application/json:
-          schema:
-            $ref: '#/components/schemas/Error'
+          schema: *id001
     Unauthorized:
       description: Missing, invalid, expired or revoked credential
       headers:
@@ -2107,6 +4861,239 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
   schemas:
+    CheckoutCreateSession:
+      type: object
+      additionalProperties: false
+      required:
+      - intent_id
+      - country
+      - require_partial_capture
+      - max_risk_bps
+      properties:
+        intent_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        country:
+          type: string
+          pattern: ^[A-Z]{2}$
+        require_partial_capture:
+          type: boolean
+        max_risk_bps:
+          type: integer
+          minimum: 0
+          maximum: 10000
+    CheckoutSession:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - request
+      - money
+      - created_at
+      - expires_at
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        request:
+          $ref: '#/components/schemas/CheckoutCreateSession'
+        money:
+          $ref: '#/components/schemas/Money'
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+    CheckoutSessionView:
+      type: object
+      additionalProperties: false
+      required:
+      - session
+      - status
+      - payment_status
+      - observed_at
+      properties:
+        session:
+          $ref: '#/components/schemas/CheckoutSession'
+        status:
+          type: string
+          enum:
+          - open
+          - expired
+          - payment_started
+        payment_status:
+          type: string
+          enum:
+          - draft
+          - awaiting_authorization
+          - requires_action
+          - authorized
+          - partially_captured
+          - captured
+          - declined
+          - expired
+          - canceled
+          - partially_captured_closed
+          - capture_pending
+          - cancel_pending
+          - unknown
+        observed_at:
+          type: string
+          format: date-time
+    CheckoutPaymentMethods:
+      type: object
+      additionalProperties: false
+      required:
+      - session_id
+      - observed_at
+      - methods
+      properties:
+        session_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        observed_at:
+          type: string
+          format: date-time
+        methods:
+          type: array
+          uniqueItems: true
+          maxItems: 6
+          items:
+            type: string
+            enum:
+            - card
+            - uzcard
+            - humo
+            - apple_pay
+            - google_pay
+            - bank_transfer
+          description: Advisory route eligibility; no execution guarantee, token or route ID.
+    IntelligenceReportPeriod:
+      type: object
+      additionalProperties: false
+      required:
+      - from
+      - until
+      properties:
+        from:
+          type: string
+          format: date
+        until:
+          type: string
+          format: date
+    IntelligenceCurrencyTotals:
+      type: object
+      additionalProperties: false
+      required:
+      - currency
+      - drafted_minor
+      - captured_minor
+      - refunded_minor
+      - dispute_debited_minor
+      - dispute_recovered_minor
+      - partner_paid_minor
+      - gross_processor_fee_allocated_minor
+      - gross_platform_margin_allocated_minor
+      - current_partner_liability_minor
+      - current_partner_reserved_minor
+      - current_partner_refund_held_minor
+      - current_partner_unreserved_minor
+      properties:
+        currency:
+          type: string
+          enum:
+          - USD
+          - UZS
+          - SAR
+          - EUR
+          - GBP
+          - AED
+          - KZT
+          - TRY
+          - IDR
+          - MYR
+          - BDT
+          - JPY
+          - KWD
+        drafted_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Exact nonnegative minor-unit aggregate (not a bank account balance).
+        captured_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Exact nonnegative minor-unit aggregate (not a bank account balance).
+        refunded_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Exact nonnegative minor-unit aggregate (not a bank account balance).
+        dispute_debited_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Exact nonnegative minor-unit aggregate (not a bank account balance).
+        dispute_recovered_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Exact nonnegative minor-unit aggregate (not a bank account balance).
+        partner_paid_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Exact nonnegative minor-unit aggregate (not a bank account balance).
+        gross_processor_fee_allocated_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Exact nonnegative minor-unit aggregate (not a bank account balance).
+        gross_platform_margin_allocated_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Exact nonnegative minor-unit aggregate (not a bank account balance).
+        current_partner_liability_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Exact nonnegative minor-unit aggregate (not a bank account balance).
+        current_partner_reserved_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Exact nonnegative minor-unit aggregate (not a bank account balance).
+        current_partner_refund_held_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Exact nonnegative minor-unit aggregate (not a bank account balance).
+        current_partner_unreserved_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Exact nonnegative minor-unit aggregate (not a bank account balance).
+    IntelligenceFinancialReport:
+      type: object
+      additionalProperties: false
+      required:
+      - tenant_id
+      - period
+      - as_of
+      - totals
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        period:
+          $ref: '#/components/schemas/IntelligenceReportPeriod'
+        as_of:
+          type: string
+          format: date-time
+        totals:
+          type: array
+          maxItems: 13
+          items:
+            $ref: '#/components/schemas/IntelligenceCurrencyTotals'
     Money:
       type: object
       additionalProperties: false
@@ -2117,10 +5104,10 @@ components:
         amount_minor:
           type: string
           pattern: ^[1-9][0-9]{0,18}$
-          description: Positive minor units, canonical decimal string, maximum 9223372036854775807. Server enforces
-            signed 64-bit bound.
+          description: Positive minor units, canonical decimal string, maximum 9223372036854775807. Server enforces signed
+            64-bit bound.
           example: '150000'
-        currency: &id008
+        currency: &id013
           type: string
           enum:
           - USD
@@ -2205,6 +5192,23 @@ components:
           - settlement_operator
           - settlement_approver
           - settlement_recorder
+          - travel_reader
+          - travel_operator
+          - refund_reader
+          - refund_operator
+          - refund_approver
+          - refund_recorder
+          - merchant_reader
+          - merchant_operator
+          - merchant_reviewer
+          - partner_reader
+          - checkout_reader
+          - checkout_operator
+          - financial_analyst
+          - risk_reviewer
+          - risk_approver
+          - reconciliation_importer
+          - financial_auditor
         api_version:
           type: string
           const: v1
@@ -2238,6 +5242,32 @@ components:
             - settlement.cancel
             - settlement.record
             - outbox.consume
+            - travel.read
+            - travel.register
+            - travel.issue
+            - travel.reduce
+            - travel.report
+            - refund.read
+            - refund.request
+            - refund.claim
+            - refund.approve
+            - refund.cancel
+            - refund.record
+            - dispute.record
+            - merchant.read
+            - partner.read
+            - merchant.report
+            - merchant.register
+            - partner.register
+            - merchant.review
+            - partner.review
+            - merchant.configure
+            - partner.self.read
+            - partner.self.report
+            - partner.self.events
+            - checkout.read
+            - checkout.create
+            - financial_intelligence.read
         money_movement_enabled:
           type: boolean
           const: false
@@ -2273,6 +5303,9 @@ components:
               - payment_state_conflict
               - fx_state_conflict
               - settlement_state_conflict
+              - travel_state_conflict
+              - return_state_conflict
+              - merchant_state_conflict
             message:
               type: string
         correlation_id:
@@ -2390,8 +5423,8 @@ components:
         amount_minor:
           type: string
           pattern: ^[1-9][0-9]{0,18}$
-          description: Positive minor units, canonical decimal string, maximum 9223372036854775807. Server enforces
-            signed 64-bit bound.
+          description: Positive minor units, canonical decimal string, maximum 9223372036854775807. Server enforces signed
+            64-bit bound.
           example: '150000'
     LedgerPostJournal:
       type: object
@@ -2448,8 +5481,8 @@ components:
           maxItems: 64
           items:
             $ref: '#/components/schemas/LedgerLine'
-          description: Distinct accounts, one currency, positive minor units; total debits equal total credits.
-            For reversal, exact inverse of original lines.
+          description: Distinct accounts, one currency, positive minor units; total debits equal total credits. For reversal,
+            exact inverse of original lines.
     LedgerJournal:
       type: object
       additionalProperties: false
@@ -2513,8 +5546,7 @@ components:
         net_minor:
           type: string
           pattern: ^(0|-?[1-9][0-9]*)$
-          description: Debit minus credit for assets/expenses, credit minus debit otherwise. Book balance, not funds
-            available.
+          description: Debit minus credit for assets/expenses, credit minus debit otherwise. Book balance, not funds available.
     LedgerTrialBalance:
       type: object
       additionalProperties: false
@@ -2555,11 +5587,11 @@ components:
       - amount_minor
       - currency
       properties:
-        amount_minor: &id011
+        amount_minor: &id016
           type: string
           pattern: ^(0|[1-9][0-9]{0,18})$
           description: Nonnegative canonical minor units; Rust enforces i64 range.
-        currency: *id008
+        currency: *id013
     LifecycleOperation:
       type: object
       additionalProperties: false
@@ -2571,7 +5603,7 @@ components:
       - provider_route
       - provider_operation_id
       properties:
-        id: *id009
+        id: *id014
         kind:
           type: string
           enum:
@@ -2589,14 +5621,14 @@ components:
           - unknown
           - succeeded
           - failed
-        provider_route: &id010
+        provider_route: &id015
           type:
           - string
           - 'null'
           minLength: 1
           maxLength: 128
           pattern: ^[A-Za-z0-9_.:-]+$
-        provider_operation_id: *id010
+        provider_operation_id: *id015
     PaymentLifecycle:
       type: object
       additionalProperties: false
@@ -2611,7 +5643,7 @@ components:
       - last_operation
       - authorization_provider_id
       properties:
-        intent_id: *id009
+        intent_id: *id014
         revision:
           type: integer
           format: int64
@@ -2634,14 +5666,14 @@ components:
           - capture_pending
           - cancel_pending
           - unknown
-        authorized_minor: *id011
-        captured_minor: *id011
-        released_minor: *id011
+        authorized_minor: *id016
+        captured_minor: *id016
+        released_minor: *id016
         last_operation:
           oneOf:
           - $ref: '#/components/schemas/LifecycleOperation'
           - type: 'null'
-        authorization_provider_id: *id010
+        authorization_provider_id: *id015
     PaymentCommand:
       oneOf:
       - type: object
@@ -2682,12 +5714,12 @@ components:
       - created_at
       - snapshot
       properties:
-        id: *id009
+        id: *id014
         sequence:
           type: integer
           format: int64
           minimum: 1
-        operation_id: *id009
+        operation_id: *id014
         event_type:
           type: string
           enum:
@@ -2695,9 +5727,9 @@ components:
           - dispatch_claimed
           - outcome_unknown
           - provider_evidence
-        actor_id: *id009
-        correlation_id: *id009
-        request_id: *id009
+        actor_id: *id014
+        correlation_id: *id014
+        request_id: *id014
         created_at:
           type: string
           format: date-time
@@ -2734,12 +5766,12 @@ components:
           - apple_pay
           - google_pay
           - bank_transfer
-        currency: *id008
-        minimum: &id012
+        currency: *id013
+        minimum: &id017
           type: string
           pattern: ^[1-9][0-9]{0,18}$
           description: Positive canonical minor units; server checks i64 bound.
-        maximum: *id012
+        maximum: *id017
         partial:
           type: boolean
         lookup:
@@ -2792,18 +5824,25 @@ components:
     OutboxCompletion:
       type: object
       additionalProperties: false
-      required: [lease_id, outcome]
+      required:
+      - lease_id
+      - outcome
       properties:
         lease_id:
           type: string
           format: uuid
         outcome:
           type: string
-          enum: [acknowledge, retry]
+          enum:
+          - acknowledge
+          - retry
     OutboxDraftPayload:
       type: object
       additionalProperties: false
-      required: [intent_id, booking_id, status]
+      required:
+      - intent_id
+      - booking_id
+      - status
       properties:
         intent_id:
           type: string
@@ -2816,7 +5855,19 @@ components:
     OutboxLifecyclePayload:
       type: object
       additionalProperties: false
-      required: [event_id, intent_id, revision, status, money, authorized_minor, captured_minor, released_minor, operation_id, operation_kind, operation_phase, operation_money]
+      required:
+      - event_id
+      - intent_id
+      - revision
+      - status
+      - money
+      - authorized_minor
+      - captured_minor
+      - released_minor
+      - operation_id
+      - operation_kind
+      - operation_phase
+      - operation_money
       properties:
         event_id:
           type: string
@@ -2848,9 +5899,25 @@ components:
         operation_money:
           $ref: '#/components/schemas/LifecycleOperationMoney'
     OutboxDelivery:
+      description: >-
+        One leased delivery. All six event families are supported by the Rust v1
+        decoder. Stable event identity excludes the lease, lease expiry and
+        attempt count. Resource is booking UUID for travel events, otherwise
+        intent UUID. Notifications are invalidation/evidence references, not
+        confirmation of bank settlement or authority to mutate booking state.
       type: object
       additionalProperties: false
-      required: [tenant_id, id, lease_id, lease_until, attempts, correlation_id, event_type, resource_id, payload, created_at]
+      required:
+      - tenant_id
+      - id
+      - lease_id
+      - lease_until
+      - attempts
+      - correlation_id
+      - event_type
+      - resource_id
+      - payload
+      - created_at
       properties:
         tenant_id:
           type: string
@@ -2873,7 +5940,13 @@ components:
           format: uuid
         event_type:
           type: string
-          enum: [payment_intent.draft_created.v1, payment.lifecycle.changed.v1, settlement.changed.v1]
+          enum:
+          - payment_intent.draft_created.v1
+          - payment.lifecycle.changed.v1
+          - settlement.changed.v1
+          - travel.changed.v1
+          - refund.changed.v1
+          - dispute.changed.v1
         resource_id:
           type: string
           format: uuid
@@ -2882,6 +5955,8 @@ components:
           - $ref: '#/components/schemas/OutboxDraftPayload'
           - $ref: '#/components/schemas/OutboxLifecyclePayload'
           - $ref: '#/components/schemas/OutboxSettlementPayload'
+          - $ref: '#/components/schemas/OutboxTravelPayload'
+          - $ref: '#/components/schemas/OutboxReturnPayload'
         created_at:
           type: string
           format: date-time
@@ -2901,6 +5976,21 @@ components:
             const: settlement.changed.v1
           payload:
             $ref: '#/components/schemas/OutboxSettlementPayload'
+      - properties:
+          event_type:
+            const: travel.changed.v1
+          payload:
+            $ref: '#/components/schemas/OutboxTravelPayload'
+      - properties:
+          event_type:
+            const: refund.changed.v1
+          payload:
+            $ref: '#/components/schemas/OutboxReturnPayload'
+      - properties:
+          event_type:
+            const: dispute.changed.v1
+          payload:
+            $ref: '#/components/schemas/OutboxReturnPayload'
     RoutingPlanRequest:
       type: object
       additionalProperties: false
@@ -3692,6 +6782,12 @@ components:
           description: Nonnegative exact minor units, maximum 9223372036854775807 (checked by service).
         eligible:
           type: boolean
+        refund_reserved_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        returned_liability_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
     SettlementPlanView:
       type: object
       additionalProperties: false
@@ -3707,6 +6803,79 @@ components:
             $ref: '#/components/schemas/SettlementPosition'
           minItems: 2
           maxItems: 32
+    CaptureAllocation:
+      type: string
+      enum: [unallocated, allocated, unregistered]
+      description: A local accounting classification, not a bank balance, final settlement or payment permit.
+    CaptureEvidence:
+      type: object
+      additionalProperties: false
+      required: [capture_event_id, operation_id, sequence, observed_at, money, allocation, funding_id, journal_id]
+      properties:
+        capture_event_id:
+          type: string
+          format: uuid
+          not: {const: '00000000-0000-0000-0000-000000000000'}
+        operation_id:
+          type: string
+          format: uuid
+          not: {const: '00000000-0000-0000-0000-000000000000'}
+        sequence:
+          type: integer
+          format: int64
+          minimum: 1
+        observed_at:
+          type: string
+          format: date-time
+          description: Kepler observation time, not bank settlement date.
+        money:
+          $ref: '#/components/schemas/Money'
+        allocation:
+          $ref: '#/components/schemas/CaptureAllocation'
+        funding_id:
+          type: [string, 'null']
+          format: uuid
+          not: {const: '00000000-0000-0000-0000-000000000000'}
+        journal_id:
+          type: [string, 'null']
+          format: uuid
+          not: {const: '00000000-0000-0000-0000-000000000000'}
+      allOf:
+      - if:
+          properties:
+            allocation: {const: allocated}
+        then:
+          properties:
+            funding_id: {type: string}
+            journal_id: {type: string}
+        else:
+          properties:
+            funding_id: {type: 'null'}
+            journal_id: {type: 'null'}
+    CaptureEvidencePage:
+      type: object
+      additionalProperties: false
+      required: [plan_id, intent_id, currency, entries, next_after]
+      properties:
+        plan_id:
+          type: string
+          format: uuid
+          not: {const: '00000000-0000-0000-0000-000000000000'}
+        intent_id:
+          type: string
+          format: uuid
+          not: {const: '00000000-0000-0000-0000-000000000000'}
+        currency: *id013
+        entries:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/CaptureEvidence'
+        next_after:
+          type: [integer, 'null']
+          format: int64
+          minimum: 1
+          description: Last returned sequence when more rows were observed; null when no further row was observed.
     SettlementFundingRequest:
       type: object
       additionalProperties: false
@@ -4113,3 +7282,1718 @@ components:
             not:
               const: 00000000-0000-0000-0000-000000000000
           - type: 'null'
+    TravelComponent:
+      type: object
+      additionalProperties: false
+      required:
+      - definition
+      - service_kind
+      - external_ref
+      - service_units
+      properties:
+        definition:
+          $ref: '#/components/schemas/SettlementComponentInput'
+        service_kind:
+          type: string
+          enum:
+          - flight
+          - hotel
+          - visa
+          - transfer
+          - insurance
+          - esim
+          - guide
+          - other
+          - operator_commission
+          - processor_fee
+          - platform_margin
+          - refund_reserve
+        external_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+        service_units:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+    TravelInstallment:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - kind
+      - due_at
+      - shares
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        kind:
+          type: string
+          enum:
+          - full
+          - deposit
+          - installment
+          - final
+        due_at:
+          type: string
+          format: date-time
+        shares:
+          type: array
+          items:
+            $ref: '#/components/schemas/SettlementShare'
+          maxItems: 32
+          minItems: 1
+    TravelContractRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - booking_id
+      - booking_ref
+      - package_id
+      - price_ref
+      - kind
+      - traveler_count
+      - money
+      - collection_account_id
+      - components
+      - installments
+      properties:
+        booking_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        booking_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+        journey_id:
+          oneOf:
+          - type: string
+            pattern: ^[A-Za-z0-9_.:-]{1,128}$
+          - type: 'null'
+        package_id:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+        agency_id:
+          oneOf:
+          - type: string
+            pattern: ^[A-Za-z0-9_.:-]{1,128}$
+          - type: 'null'
+        group_id:
+          oneOf:
+          - type: string
+            pattern: ^[A-Za-z0-9_.:-]{1,128}$
+          - type: 'null'
+        corporate_id:
+          oneOf:
+          - type: string
+            pattern: ^[A-Za-z0-9_.:-]{1,128}$
+          - type: 'null'
+        invoice_ref:
+          oneOf:
+          - type: string
+            pattern: ^[A-Za-z0-9_.:-]{1,128}$
+          - type: 'null'
+        price_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+        kind:
+          type: string
+          enum:
+          - individual
+          - family
+          - group
+          - corporate
+        traveler_count:
+          type: integer
+          minimum: 1
+          maximum: 10000
+        money:
+          $ref: '#/components/schemas/Money'
+        collection_account_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        components:
+          type: array
+          items:
+            $ref: '#/components/schemas/TravelComponent'
+          maxItems: 32
+          minItems: 2
+        installments:
+          type: array
+          items:
+            $ref: '#/components/schemas/TravelInstallment'
+          maxItems: 16
+          minItems: 1
+      description: Authoritative single-currency quote; fixed component rules only, equal component and installment totals.
+        Group and corporate references required as applicable. Not a booking creation request.
+    TravelContract:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - request
+      - audit
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        request:
+          $ref: '#/components/schemas/TravelContractRequest'
+        audit:
+          $ref: '#/components/schemas/LedgerAuditStamp'
+    TravelIssueRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - installment_id
+      properties:
+        installment_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+    TravelAttempt:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - booking_id
+      - installment_id
+      - intent_id
+      - money
+      - shares
+      - settlement_plan
+      - audit
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        booking_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        installment_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        intent_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        money:
+          $ref: '#/components/schemas/Money'
+        shares:
+          type: array
+          items:
+            $ref: '#/components/schemas/TravelShare'
+          maxItems: 32
+          minItems: 2
+        settlement_plan:
+          $ref: '#/components/schemas/SettlementPlanRequest'
+        audit:
+          $ref: '#/components/schemas/LedgerAuditStamp'
+    TravelReductionRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - installment_id
+      - component_id
+      - amount_minor
+      - evidence_ref
+      properties:
+        installment_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        component_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        amount_minor:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+        evidence_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+    TravelReduction:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - booking_id
+      - request
+      - audit
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        booking_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        request:
+          $ref: '#/components/schemas/TravelReductionRequest'
+        audit:
+          $ref: '#/components/schemas/LedgerAuditStamp'
+    TravelServiceReportRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - component_id
+      - fulfilled_units
+      - canceled_units
+      - evidence_ref
+      properties:
+        component_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        fulfilled_units:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+        canceled_units:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+        evidence_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+    TravelServiceReport:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - booking_id
+      - request
+      - revision
+      - audit
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        booking_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        request:
+          $ref: '#/components/schemas/TravelServiceReportRequest'
+        revision:
+          type: integer
+          minimum: 1
+        audit:
+          $ref: '#/components/schemas/LedgerAuditStamp'
+    TravelComponentPosition:
+      type: object
+      additionalProperties: false
+      required:
+      - installment_id
+      - component_id
+      - original_minor
+      - reduced_minor
+      - captured_allocated_minor
+      - due_minor
+      - credit_required_minor
+      properties:
+        installment_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        component_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        original_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        reduced_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        captured_allocated_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        due_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        credit_required_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        refunded_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+    TravelInstallmentPosition:
+      type: object
+      additionalProperties: false
+      required:
+      - installment_id
+      - confirmed_captured_minor
+      - unallocated_minor
+      - active_intent_id
+      - overdue
+      properties:
+        installment_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        confirmed_captured_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        unallocated_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        active_intent_id:
+          oneOf:
+          - type: string
+            format: uuid
+            not:
+              const: 00000000-0000-0000-0000-000000000000
+          - type: 'null'
+        overdue:
+          type: boolean
+    TravelView:
+      type: object
+      additionalProperties: false
+      required:
+      - contract
+      - positions
+      - installments
+      - service_reports
+      properties:
+        contract:
+          $ref: '#/components/schemas/TravelContract'
+        positions:
+          type: array
+          items:
+            $ref: '#/components/schemas/TravelComponentPosition'
+          maxItems: 512
+        installments:
+          type: array
+          items:
+            $ref: '#/components/schemas/TravelInstallmentPosition'
+          maxItems: 16
+        service_reports:
+          type: array
+          items:
+            $ref: '#/components/schemas/TravelServiceReport'
+          maxItems: 32
+    TravelEvent:
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - record
+        properties:
+          kind:
+            const: attempt
+          record:
+            $ref: '#/components/schemas/TravelAttempt'
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - record
+        properties:
+          kind:
+            const: reduction
+          record:
+            $ref: '#/components/schemas/TravelReduction'
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - record
+        properties:
+          kind:
+            const: service_report
+          record:
+            $ref: '#/components/schemas/TravelServiceReport'
+    OutboxTravelPayload:
+      type: object
+      additionalProperties: false
+      required:
+      - kind
+      - record_id
+      - booking_id
+      - intent_id
+      properties:
+        kind:
+          type: string
+          enum:
+          - contract
+          - attempt
+          - reduction
+          - service_report
+        record_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        booking_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        intent_id:
+          oneOf:
+          - type: string
+            format: uuid
+            not:
+              const: 00000000-0000-0000-0000-000000000000
+          - type: 'null'
+    TravelShare:
+      type: object
+      additionalProperties: false
+      required:
+      - component_id
+      - amount_minor
+      properties:
+        component_id:
+          type: string
+          format: uuid
+        amount_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+    ReturnKind:
+      type: string
+      enum:
+      - refund
+      - dispute
+    ReturnStatus:
+      type: string
+      enum:
+      - requested
+      - approved
+      - claimed
+      - unknown
+      - pending
+      - succeeded
+      - failed
+      - canceled
+      - opened
+      - debited
+      - lost
+      - won
+      - recovered
+    ReturnEvidence:
+      type: object
+      additionalProperties: false
+      required:
+      - route_id
+      - payment_ref
+      - external_ref
+      - evidence_ref
+      - money
+      - observed_at
+      properties:
+        route_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        payment_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+        external_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+        evidence_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+        money:
+          $ref: '#/components/schemas/Money'
+        observed_at:
+          type: string
+          format: date-time
+          description: Provider observation timestamp, exact to microseconds.
+    ReturnRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - intent_id
+      - money
+      - shares
+      - reason_ref
+      properties:
+        intent_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        money:
+          $ref: '#/components/schemas/Money'
+        shares:
+          type: array
+          items:
+            $ref: '#/components/schemas/SettlementShare'
+          maxItems: 32
+          minItems: 1
+        loss_account_id:
+          oneOf:
+          - type: string
+            format: uuid
+            not:
+              const: 00000000-0000-0000-0000-000000000000
+          - type: 'null'
+        reason_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+        opening_evidence:
+          oneOf:
+          - $ref: '#/components/schemas/ReturnEvidence'
+          - type: 'null'
+      description: Shares must be unique, positive, and sum exactly to money.amount_minor. Opening evidence is required for
+        disputes and forbidden for refunds. Loss account is required only when a debit would exceed available liabilities.
+    RefundRequest:
+      allOf:
+      - $ref: '#/components/schemas/ReturnRequest'
+      - properties:
+          opening_evidence:
+            type: 'null'
+    DisputeRequest:
+      allOf:
+      - $ref: '#/components/schemas/ReturnRequest'
+      - required:
+        - opening_evidence
+        properties:
+          opening_evidence:
+            $ref: '#/components/schemas/ReturnEvidence'
+    ReturnAllocation:
+      type: object
+      additionalProperties: false
+      required:
+      - component_id
+      - amount_minor
+      - liability_minor
+      - loss_minor
+      properties:
+        component_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        amount_minor:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+        liability_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        loss_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+    ReturnCase:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - kind
+      - request
+      - plan_id
+      - route_id
+      - payment_ref
+      - allocations
+      - audit
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        kind:
+          $ref: '#/components/schemas/ReturnKind'
+        request:
+          $ref: '#/components/schemas/ReturnRequest'
+        plan_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        route_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        payment_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+        allocations:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReturnAllocation'
+          maxItems: 32
+          minItems: 1
+        audit:
+          $ref: '#/components/schemas/LedgerAuditStamp'
+    ReturnCommand:
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        properties:
+          kind:
+            type: string
+            const: approve
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        properties:
+          kind:
+            type: string
+            const: claim
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        properties:
+          kind:
+            type: string
+            const: cancel
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        properties:
+          kind:
+            type: string
+            const: mark_unknown
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - evidence
+        properties:
+          kind:
+            type: string
+            const: pending
+          evidence:
+            $ref: '#/components/schemas/ReturnEvidence'
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - evidence
+        properties:
+          kind:
+            type: string
+            const: succeed
+          evidence:
+            $ref: '#/components/schemas/ReturnEvidence'
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - evidence
+        properties:
+          kind:
+            type: string
+            const: fail
+          evidence:
+            $ref: '#/components/schemas/ReturnEvidence'
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - evidence
+        properties:
+          kind:
+            type: string
+            const: dispute_debit
+          evidence:
+            $ref: '#/components/schemas/ReturnEvidence'
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - evidence
+        properties:
+          kind:
+            type: string
+            const: dispute_lose
+          evidence:
+            $ref: '#/components/schemas/ReturnEvidence'
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - evidence
+        properties:
+          kind:
+            type: string
+            const: dispute_win
+          evidence:
+            $ref: '#/components/schemas/ReturnEvidence'
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - evidence
+        properties:
+          kind:
+            type: string
+            const: dispute_recover
+          evidence:
+            $ref: '#/components/schemas/ReturnEvidence'
+    ReturnEvent:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - case_id
+      - revision
+      - status
+      - command
+      - journal_id
+      - audit
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        case_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+        status:
+          $ref: '#/components/schemas/ReturnStatus'
+        command:
+          $ref: '#/components/schemas/ReturnCommand'
+        journal_id:
+          oneOf:
+          - type: string
+            format: uuid
+            not:
+              const: 00000000-0000-0000-0000-000000000000
+          - type: 'null'
+        audit:
+          $ref: '#/components/schemas/LedgerAuditStamp'
+    ReturnView:
+      type: object
+      additionalProperties: false
+      required:
+      - case
+      - status
+      - revision
+      - external_ref
+      properties:
+        case:
+          $ref: '#/components/schemas/ReturnCase'
+        status:
+          $ref: '#/components/schemas/ReturnStatus'
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+        external_ref:
+          oneOf:
+          - type: string
+            pattern: ^[A-Za-z0-9_.:-]{1,128}$
+          - type: 'null'
+    ReturnCapacity:
+      type: object
+      additionalProperties: false
+      required:
+      - component_id
+      - captured_minor
+      - held_minor
+      - returned_minor
+      - available_minor
+      - liability_available_minor
+      properties:
+        component_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        captured_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        held_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        returned_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        available_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+        liability_available_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]{0,18})$
+    ReturnCapacityView:
+      type: object
+      additionalProperties: false
+      required:
+      - intent_id
+      - plan_id
+      - currency
+      - components
+      properties:
+        intent_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        plan_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        currency:
+          type: string
+          enum:
+          - USD
+          - UZS
+          - SAR
+          - EUR
+          - GBP
+          - AED
+          - KZT
+          - TRY
+          - IDR
+          - MYR
+          - BDT
+          - JPY
+          - KWD
+        components:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReturnCapacity'
+          maxItems: 32
+          minItems: 2
+    OutboxReturnPayload:
+      type: object
+      additionalProperties: false
+      required:
+      - case_id
+      - intent_id
+      - event_id
+      - status
+      - revision
+      properties:
+        case_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        intent_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        event_id:
+          oneOf:
+          - type: string
+            format: uuid
+            not:
+              const: 00000000-0000-0000-0000-000000000000
+          - type: 'null'
+        status:
+          $ref: '#/components/schemas/ReturnStatus'
+        revision:
+          type: integer
+          format: int64
+          minimum: 0
+    OrganizationKind:
+      type: string
+      enum:
+      - merchant
+      - partner
+    OrganizationStatus:
+      type: string
+      enum:
+      - pending
+      - active
+      - suspended
+    OrganizationProfile:
+      type: object
+      additionalProperties: false
+      required:
+      - legal_name
+      - external_ref
+      - country
+      - category
+      - kyc_required
+      properties:
+        legal_name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        external_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+        country:
+          type: string
+          pattern: ^[A-Z]{2}$
+        category:
+          type: string
+          enum:
+          - tour_operator
+          - travel_agency
+          - corporate
+          - airline
+          - hotel
+          - transfer
+          - esim
+          - insurer
+          - visa
+          - payment_partner
+          - other_supplier
+        kyc_required:
+          type: boolean
+    MerchantCurrencyLimit:
+      type: object
+      additionalProperties: false
+      required:
+      - currency
+      - transaction_max_minor
+      - daily_max_minor
+      properties:
+        currency:
+          type: string
+          enum:
+          - USD
+          - UZS
+          - SAR
+          - EUR
+          - GBP
+          - AED
+          - KZT
+          - TRY
+          - IDR
+          - MYR
+          - BDT
+          - JPY
+          - KWD
+        transaction_max_minor:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+          description: Exact positive minor units; i64 upper bound enforced.
+        daily_max_minor:
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+          description: Exact positive minor units; i64 upper bound enforced.
+    MerchantPolicy:
+      type: object
+      additionalProperties: false
+      required:
+      - limits
+      - platform_margin_cap_bps
+      - settlement_delay_days
+      properties:
+        limits:
+          type: array
+          items:
+            $ref: '#/components/schemas/MerchantCurrencyLimit'
+          maxItems: 13
+          minItems: 1
+        platform_margin_cap_bps:
+          type: integer
+          minimum: 0
+          maximum: 10000
+        settlement_delay_days:
+          type: integer
+          minimum: 0
+          maximum: 365
+      description: Unique currencies; daily limit at least per-transaction limit. Independent daily gross draft and authorization-claim
+        fences in UTC. Margin cap and minimum due date are pinned per settlement plan.
+    MerchantRegistration:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - profile
+      - policy
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        profile:
+          $ref: '#/components/schemas/OrganizationProfile'
+        policy:
+          $ref: '#/components/schemas/MerchantPolicy'
+    PartnerRegistration:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - profile
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        profile:
+          $ref: '#/components/schemas/OrganizationProfile'
+        policy:
+          type: 'null'
+    OrganizationReview:
+      type: object
+      additionalProperties: false
+      required:
+      - agreement_ref
+      - kyb_ref
+      - valid_until
+      properties:
+        agreement_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+        kyb_ref:
+          type: string
+          pattern: ^[A-Za-z0-9_.:-]{1,128}$
+        kyc_ref:
+          oneOf:
+          - type: string
+            pattern: ^[A-Za-z0-9_.:-]{1,128}$
+          - type: 'null'
+        valid_until:
+          type: string
+          format: date-time
+      description: References to independently verified evidence; no raw personal documents. Future expiration no more than
+        366 days; KYC reference mandatory if profile requires it.
+    Organization:
+      type: object
+      additionalProperties: false
+      required:
+      - record_id
+      - id
+      - kind
+      - revision
+      - status
+      - profile
+      - policy
+      - review
+      - reason_ref
+      - audit
+      properties:
+        record_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        kind:
+          $ref: '#/components/schemas/OrganizationKind'
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+        status:
+          $ref: '#/components/schemas/OrganizationStatus'
+        profile:
+          $ref: '#/components/schemas/OrganizationProfile'
+        policy:
+          oneOf:
+          - $ref: '#/components/schemas/MerchantPolicy'
+          - type: 'null'
+        review:
+          oneOf:
+          - $ref: '#/components/schemas/OrganizationReview'
+          - type: 'null'
+        reason_ref:
+          oneOf:
+          - type: string
+            pattern: ^[A-Za-z0-9_.:-]{1,128}$
+          - type: 'null'
+        audit:
+          $ref: '#/components/schemas/LedgerAuditStamp'
+    MerchantCommand:
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - expected_revision
+        - review
+        properties:
+          kind:
+            type: string
+            const: activate
+          expected_revision:
+            type: integer
+            format: int64
+            minimum: 1
+          review:
+            $ref: '#/components/schemas/OrganizationReview'
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - expected_revision
+        - reason_ref
+        properties:
+          kind:
+            type: string
+            const: suspend
+          expected_revision:
+            type: integer
+            format: int64
+            minimum: 1
+          reason_ref:
+            type: string
+            pattern: ^[A-Za-z0-9_.:-]{1,128}$
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - expected_revision
+        - policy
+        - reason_ref
+        properties:
+          kind:
+            type: string
+            const: configure
+          expected_revision:
+            type: integer
+            format: int64
+            minimum: 1
+          policy:
+            $ref: '#/components/schemas/MerchantPolicy'
+          reason_ref:
+            type: string
+            pattern: ^[A-Za-z0-9_.:-]{1,128}$
+    PartnerCommand:
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - expected_revision
+        - review
+        properties:
+          kind:
+            type: string
+            const: activate
+          expected_revision:
+            type: integer
+            format: int64
+            minimum: 1
+          review:
+            $ref: '#/components/schemas/OrganizationReview'
+      - type: object
+        additionalProperties: false
+        required:
+        - kind
+        - expected_revision
+        - reason_ref
+        properties:
+          kind:
+            type: string
+            const: suspend
+          expected_revision:
+            type: integer
+            format: int64
+            minimum: 1
+          reason_ref:
+            type: string
+            pattern: ^[A-Za-z0-9_.:-]{1,128}$
+    PartnerIdentity:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - status
+      - profile
+      - review_valid_until
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        status:
+          $ref: '#/components/schemas/OrganizationStatus'
+        profile:
+          $ref: '#/components/schemas/OrganizationProfile'
+        review_valid_until:
+          oneOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+    PartnerPosition:
+      type: object
+      additionalProperties: false
+      required:
+      - currency
+      - budget_minor
+      - accrued_minor
+      - payout_reserved_minor
+      - paid_minor
+      - return_reserved_minor
+      - returned_liability_minor
+      - free_liability_minor
+      properties:
+        currency:
+          type: string
+          enum:
+          - USD
+          - UZS
+          - SAR
+          - EUR
+          - GBP
+          - AED
+          - KZT
+          - TRY
+          - IDR
+          - MYR
+          - BDT
+          - JPY
+          - KWD
+        budget_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Nonnegative exact aggregate amount, not a bank balance.
+        accrued_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Nonnegative exact aggregate amount, not a bank balance.
+        payout_reserved_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Nonnegative exact aggregate amount, not a bank balance.
+        paid_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Nonnegative exact aggregate amount, not a bank balance.
+        return_reserved_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Nonnegative exact aggregate amount, not a bank balance.
+        returned_liability_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Nonnegative exact aggregate amount, not a bank balance.
+        free_liability_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Nonnegative exact aggregate amount, not a bank balance.
+    PartnerReport:
+      type: object
+      additionalProperties: false
+      required:
+      - partner_id
+      - as_of
+      - positions
+      properties:
+        partner_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        as_of:
+          type: string
+          format: date-time
+        positions:
+          type: array
+          items:
+            $ref: '#/components/schemas/PartnerPosition'
+          maxItems: 13
+    MerchantTotals:
+      type: object
+      additionalProperties: false
+      required:
+      - currency
+      - drafted_minor
+      - captured_minor
+      - refunded_minor
+      - dispute_debited_minor
+      - dispute_recovered_minor
+      - partner_paid_minor
+      properties:
+        currency:
+          type: string
+          enum:
+          - USD
+          - UZS
+          - SAR
+          - EUR
+          - GBP
+          - AED
+          - KZT
+          - TRY
+          - IDR
+          - MYR
+          - BDT
+          - JPY
+          - KWD
+        drafted_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Nonnegative exact aggregate amount, not a bank balance.
+        captured_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Nonnegative exact aggregate amount, not a bank balance.
+        refunded_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Nonnegative exact aggregate amount, not a bank balance.
+        dispute_debited_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Nonnegative exact aggregate amount, not a bank balance.
+        dispute_recovered_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Nonnegative exact aggregate amount, not a bank balance.
+        partner_paid_minor:
+          type: string
+          pattern: ^(0|[1-9][0-9]*)$
+          description: Nonnegative exact aggregate amount, not a bank balance.
+    MerchantReport:
+      type: object
+      additionalProperties: false
+      required:
+      - merchant_id
+      - from
+      - until
+      - totals
+      properties:
+        merchant_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        from:
+          type: string
+          format: date
+        until:
+          type: string
+          format: date
+        totals:
+          type: array
+          items:
+            $ref: '#/components/schemas/MerchantTotals'
+          maxItems: 13
+    PartnerNotice:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - sequence
+      - kind
+      - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        sequence:
+          type: integer
+          format: int64
+          minimum: 1
+        kind:
+          type: string
+          enum:
+          - settlement_changed
+          - return_changed
+        created_at:
+          type: string
+          format: date-time
+    PartnerFeed:
+      type: object
+      additionalProperties: false
+      required:
+      - partner_id
+      - events
+      properties:
+        partner_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/PartnerNotice'
+          maxItems: 100
+    PartnerWebhookEnvelope:
+      type: object
+      additionalProperties: false
+      description: External gateway signing contract. No callback delivery path is hosted by Kepler Payments.
+      required:
+      - version
+      - partner_id
+      - event
+      properties:
+        version:
+          type: string
+          const: kepler.partner.webhook.v1
+        partner_id:
+          type: string
+          format: uuid
+          not:
+            const: 00000000-0000-0000-0000-000000000000
+        event:
+          $ref: '#/components/schemas/PartnerNotice'
+    RiskReviewRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - action
+      - reason
+      - expected_revision
+      properties:
+        action: &id018
+          type: string
+          enum:
+          - hold
+          - release
+        reason: &id019
+          type: string
+          enum:
+          - manual_review
+          - compliance_review
+          - suspected_duplicate
+          - risk_anomaly
+          - review_completed
+        expected_revision:
+          type: integer
+          minimum: 0
+          maximum: 9223372036854775806
+    RiskReviewEvent:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - intent_id
+      - revision
+      - action
+      - reason
+      - actor_id
+      - correlation_id
+      - request_id
+      - created_at
+      properties:
+        id: *id009
+        intent_id: *id009
+        revision:
+          type: integer
+          minimum: 1
+          maximum: 9223372036854775807
+        action: *id018
+        reason: *id019
+        actor_id: *id009
+        correlation_id: *id009
+        request_id: *id009
+        created_at: &id022
+          type: string
+          format: date-time
+    RiskPolicy:
+      type: object
+      additionalProperties: false
+      required:
+      - currency
+      - max_authorize_minor
+      - hourly_authorize_minor
+      - hourly_authorize_count
+      properties:
+        currency:
+          type: string
+          enum:
+          - USD
+          - UZS
+          - SAR
+          - EUR
+          - GBP
+          - AED
+          - KZT
+          - TRY
+          - IDR
+          - MYR
+          - BDT
+          - JPY
+          - KWD
+        max_authorize_minor: &id020
+          type: string
+          pattern: ^[1-9][0-9]{0,18}$
+        hourly_authorize_minor: *id020
+        hourly_authorize_count:
+          type: integer
+          minimum: 1
+          maximum: 100000
+    RiskView:
+      type: object
+      additionalProperties: false
+      required:
+      - intent_id
+      - current_review
+      - policy
+      - other_intents_for_booking
+      - unresolved_operation
+      properties:
+        intent_id: *id009
+        current_review:
+          anyOf:
+          - $ref: '#/components/schemas/RiskReviewEvent'
+          - type: 'null'
+        policy:
+          anyOf:
+          - $ref: '#/components/schemas/RiskPolicy'
+          - type: 'null'
+        other_intents_for_booking: *id021
+        unresolved_operation:
+          type: boolean
+    CaptureReconciliationLine:
+      type: object
+      additionalProperties: false
+      required:
+      - operation_id
+      - provider_operation_id
+      - money
+      properties:
+        operation_id: *id009
+        provider_operation_id: *id011
+        money:
+          $ref: '#/components/schemas/Money'
+    CaptureReconciliationRequest:
+      type: object
+      additionalProperties: false
+      required:
+      - route_id
+      - statement_ref
+      - source_sha256
+      - from_at
+      - until_at
+      - captures
+      properties:
+        route_id: *id009
+        statement_ref: *id011
+        source_sha256:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        from_at:
+          type: string
+          format: date-time
+          description: Inclusive UTC boundary, exactly representable at microsecond precision; submicrosecond values rejected.
+        until_at:
+          type: string
+          format: date-time
+          description: Exclusive UTC boundary, exactly representable at microsecond precision; submicrosecond values rejected.
+        captures:
+          type: array
+          items:
+            $ref: '#/components/schemas/CaptureReconciliationLine'
+          maxItems: 40
+    CaptureMatchRow:
+      type: object
+      additionalProperties: false
+      required:
+      - operation_id
+      - status
+      - internal
+      - external
+      properties:
+        operation_id: *id009
+        status:
+          type: string
+          enum:
+          - matched
+          - missing_internal
+          - missing_external
+          - mismatch
+        internal:
+          anyOf:
+          - $ref: '#/components/schemas/CaptureReconciliationLine'
+          - type: 'null'
+        external:
+          anyOf:
+          - $ref: '#/components/schemas/CaptureReconciliationLine'
+          - type: 'null'
+    CaptureReconciliationReport:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - input
+      - rows
+      - actor_id
+      - correlation_id
+      - request_id
+      - created_at
+      properties:
+        id: *id009
+        input:
+          $ref: '#/components/schemas/CaptureReconciliationRequest'
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/CaptureMatchRow'
+          maxItems: 80
+        actor_id: *id009
+        correlation_id: *id009
+        request_id: *id009
+        created_at: *id022
+    DraftAuditEvent:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - resource_id
+      - event_type
+      - actor_id
+      - correlation_id
+      - request_id
+      - created_at
+      properties:
+        id: *id009
+        resource_id: *id009
+        event_type:
+          type: string
+          const: payment_intent.draft_created.v1
+        actor_id: *id009
+        correlation_id: *id009
+        request_id: *id009
+        created_at: *id022
+    DraftAuditView:
+      type: object
+      additionalProperties: false
+      required:
+      - intent_id
+      - draft_audit_events
+      properties:
+        intent_id: *id009
+        draft_audit_events:
+          type: array
+          items:
+            $ref: '#/components/schemas/DraftAuditEvent'
+          maxItems: 50

@@ -14,3 +14,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 tokio.workspace = true
+# Existing resolved crypto dependency, reused for partner webhook gateway signing.
+ring = "0.17.14"
+hex.workspace = true

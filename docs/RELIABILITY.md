@@ -1,5 +1,7 @@
 # Block 06 — Webhook & Transaction Reliability
 
+> Block 17 fixes the typed claim decoder for all six database-supported event types and adds a separate backend inbox/draft/read bridge. See [current contract](BACKEND_INTEGRATION_17.md); historical availability notes below predate the actual backend overlay.
+
 Status: implemented and locally testable. No production provider is enabled. The Stripe listener is a **separate sandbox-only operator process**; the main API never accepts Stripe callbacks, provider outcomes, or execution requests.
 
 ## Architecture

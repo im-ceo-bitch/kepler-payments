@@ -46,12 +46,15 @@ async fn main() -> Result<()> {
     }
 
     if let [cmd, route] = args.as_slice() {
+        if cmd == "preflight" {
+            return preflight(parse_id(route)?).await;
+        }
         if matches!(cmd.as_str(), "serve-webhooks" | "recover") {
             return run_reliability(cmd, parse_id(route)?).await;
         }
     }
     let [cmd, route, intent, operation, correlation, tail @ ..] = args.as_slice() else {
-        bail!("usage: route-json TENANT_UUID ROUTE_UUID STRIPE_ACCOUNT_ID | dispatch ROUTE_UUID INTENT_UUID OPERATION_UUID CORRELATION_UUID [DECISION_UUID_FOR_AUTHORIZE] | lookup ROUTE_UUID INTENT_UUID OPERATION_UUID CORRELATION_UUID | serve-webhooks ROUTE_UUID | recover ROUTE_UUID");
+        bail!("usage: route-json TENANT_UUID ROUTE_UUID STRIPE_ACCOUNT_ID | dispatch ROUTE_UUID INTENT_UUID OPERATION_UUID CORRELATION_UUID [DECISION_UUID_FOR_AUTHORIZE] | lookup ROUTE_UUID INTENT_UUID OPERATION_UUID CORRELATION_UUID | preflight ROUTE_UUID | serve-webhooks ROUTE_UUID | recover ROUTE_UUID");
     };
     if !matches!(cmd.as_str(), "dispatch" | "lookup")
         || tail.len() > 1
@@ -64,23 +67,8 @@ async fn main() -> Result<()> {
     let intent_id = parse_id(intent)?;
     let operation_id = parse_id(operation)?;
     let correlation_id = parse_id(correlation)?;
-    let pool = config::pool("DATABASE_URL").await?;
-    db::verify_runtime(&pool).await?;
-    let database: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&pool)
-        .await
-        .map_err(|_| anyhow::anyhow!("cannot verify sandbox database identity"))?;
-    if !database.ends_with("_test") && !database.ends_with("_sandbox") {
-        bail!("a dedicated *_test or *_sandbox database is mandatory");
-    }
-    let token = config::secret("KEPLER_EXECUTOR_TOKEN")?;
-    let principal = auth::authenticate(&pool, &token)
-        .await
-        .map_err(|_| anyhow::anyhow!("executor authentication failed"))?;
+    let (pool, principal, token) = sandbox_operator().await?;
     drop(token);
-    if !principal.role.can_execute_payment() {
-        bail!("payment_executor credential required");
-    }
     let registered = providers::get_for_executor(&pool, principal, route_id)
         .await
         .map_err(|e| anyhow::anyhow!("route unavailable: {e:?}"))?;
@@ -171,6 +159,77 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+/// All commands which may contact Stripe use the same least-privilege and
+/// environment checks, including a read-only account preflight.
+async fn sandbox_operator() -> Result<(PgPool, auth::Principal, String)> {
+    if config::production()? {
+        bail!("sandbox forbidden in production");
+    }
+    let pool = config::pool("DATABASE_URL").await?;
+    db::verify_runtime(&pool).await?;
+    let database: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&pool)
+        .await
+        .map_err(|_| anyhow::anyhow!("cannot verify sandbox database identity"))?;
+    if !database.ends_with("_test") && !database.ends_with("_sandbox") {
+        bail!("a dedicated *_test or *_sandbox database is mandatory");
+    }
+    let token = config::secret("KEPLER_EXECUTOR_TOKEN")?;
+    let principal = auth::authenticate(&pool, &token)
+        .await
+        .map_err(|_| anyhow::anyhow!("executor authentication failed"))?;
+    if !principal.role.can_execute_payment() {
+        bail!("payment_executor credential required");
+    }
+    Ok((pool, principal, token))
+}
+
+/// Read-only account verification. This cannot claim an operation, post a
+/// journal, probe write permissions or report live readiness. A failed check
+/// produces no successful JSON report.
+async fn preflight(route_id: Uuid) -> Result<()> {
+    let (pool, principal, token) = sandbox_operator().await?;
+    drop(token);
+    let registered = providers::get_for_executor(&pool, principal, route_id)
+        .await
+        .map_err(|_| anyhow::anyhow!("sandbox route unavailable"))?;
+    if registered.disabled_at.is_some() {
+        bail!("route disabled");
+    }
+    let secret = config::secret("KEPLER_STRIPE_SECRET")?;
+    // This is an authenticated GET /v1/account with a test-mode credential.
+    let adapter = StripeSandbox::connect(registered.route(), &secret)
+        .await
+        .map_err(|err| anyhow::anyhow!("sandbox account preflight failed: {:?}", err.code))?;
+    drop(secret);
+    use kepler_payments_protocol::PaymentAdapter;
+    // Re-read local configuration after network I/O. A concurrent disable is
+    // a failed preflight, not a positive assertion about stale state.
+    let current = providers::get_for_executor(&pool, principal, route_id)
+        .await
+        .map_err(|_| anyhow::anyhow!("sandbox route unavailable after account check"))?;
+    if current.disabled_at.is_some() || current.route() != *adapter.route() {
+        bail!("route changed during preflight");
+    }
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "tenant_id": principal.tenant_id,
+            "route_id": route_id,
+            "environment": "sandbox",
+            "api_version": stripe::API_VERSION,
+            "account_verified": true,
+            "runtime_database_verified": true,
+            "adapter_contract_verified": true,
+            "write_permissions_verified": false,
+            "external_payment_test_completed": false,
+            "money_movement_enabled": false
+        }))?
+    );
+    Ok(())
+}
+
 // Isolated sandbox listener: never mounted on the default service.
 #[derive(Clone)]
 struct Worker {
@@ -234,18 +293,7 @@ async fn run_reliability(cmd: &str, route_id: Uuid) -> Result<()> {
         .json()
         .with_env_filter("info")
         .init();
-    let pool = config::pool("DATABASE_URL").await?;
-    db::verify_runtime(&pool).await?;
-    let database: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&pool)
-        .await?;
-    if !database.ends_with("_test") && !database.ends_with("_sandbox") {
-        bail!("dedicated sandbox database required");
-    }
-    let token = config::secret("KEPLER_EXECUTOR_TOKEN")?;
-    let p = auth::authenticate(&pool, &token)
-        .await
-        .map_err(|_| anyhow::anyhow!("executor authentication failed"))?;
+    let (pool, p, token) = sandbox_operator().await?;
     let registered = providers::get_for_executor(&pool, p, route_id)
         .await
         .map_err(|_| anyhow::anyhow!("route unavailable"))?;
